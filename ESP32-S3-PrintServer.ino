@@ -2023,9 +2023,10 @@ void handleRawClient(WiFiClient &client) {
   setLedState(LED_STATE_PRINTING);
 
   uint32_t jobBytes = 0;
+  bool jobOk = true;
   uint32_t lastDataMs = millis();
 
-  while (client.connected()) {
+  while (client.connected() || client.available() > 0) {
     int avail = client.available();
     if (avail > 0) {
       int toRead = avail > (int)CHUNK_SIZE ? (int)CHUNK_SIZE : avail;
@@ -2034,12 +2035,14 @@ void handleRawClient(WiFiClient &client) {
         lastDataMs = millis();
         jobBytes += n;
         if (!sendToPrinter(chunkBuffer, n)) {
+          jobOk = false;
           Serial.println("[USB] Ошибка записи в принтер, прерываем job.");
           break;
         }
       }
     } else {
       if (millis() - lastDataMs > 15000) {
+        jobOk = false;
         Serial.println("[RAW] Таймаут простоя соединения, закрываем.");
         break;
       }
@@ -2056,173 +2059,140 @@ void handleRawClient(WiFiClient &client) {
   // без ошибок доехало до принтера по USB.
   bool flushOk = flushPrinterQueue(10000);
   Serial.printf("[RAW] Клиент отключился. Job: %u байт. %s\n", jobBytes,
-                flushOk ? "Очередь USB подтвердила успешную отправку." :
-                          "Внимание: очередь USB сообщила об ошибке/таймауте на хвосте задания.");
+                (jobOk && flushOk) ? "Очередь USB подтвердила успешную отправку." :
+                          "Задание не подтверждено: ошибка передачи или таймаут.");
   recomputeIdleLedState();
 }
 
 // ==================== LPR / LPD, RFC 1179 (порт 515) ====================
 
+// RFC 1179: zero is success; nonzero rejects the current operation.
+static void sendLprNack(WiFiClient &client) {
+  uint8_t error = 1;
+  client.write(&error, 1);
+}
+
 void lprHandleReceiveJob(WiFiClient &client) {
   char lineBuf[256];
-
-  int qlen = readLine(client, lineBuf, sizeof(lineBuf), IO_TIMEOUT_MS);
-  if (qlen < 0) {
-    Serial.println("[LPR] Таймаут при чтении имени очереди.");
+  if (readLine(client, lineBuf, sizeof(lineBuf), IO_TIMEOUT_MS) <= 0 ||
+      !printerCanAcceptJob()) {
+    sendLprNack(client);
     return;
   }
-  Serial.printf("[LPR] Очередь: \"%s\"\n", lineBuf);
+  Serial.printf("[LPR] Очередь: \"%s\".\n", lineBuf);
   sendAck(client);
-
   uint32_t jobBytes = 0;
-
+  bool jobOk = true;
+  bool usbPending = false;
   while (client.connected() || client.available() > 0) {
     uint8_t subcmd = 0;
     if (!readExact(client, &subcmd, 1, IO_TIMEOUT_MS)) {
+      if (client.connected()) jobOk = false;
       break;
     }
-
     if (subcmd == 0x01) {
-      Serial.println("[LPR] Получена команда Abort job.");
-      sendAck(client);
-      break;
-
-    } else if (subcmd == 0x02) {
-      int hlen = readLine(client, lineBuf, sizeof(lineBuf), IO_TIMEOUT_MS);
-      if (hlen < 0) { Serial.println("[LPR] Таймаут заголовка control file."); break; }
-
-      long size = atol(lineBuf);
-      Serial.printf("[LPR] Control file, размер=%ld: %s\n", size, lineBuf);
-      sendAck(client);
-
-      long remaining = size;
-      while (remaining > 0) {
-        size_t toRead = remaining > (long)CHUNK_SIZE ? CHUNK_SIZE : (size_t)remaining;
-        if (!readExact(client, chunkBuffer, toRead, IO_TIMEOUT_MS)) {
-          Serial.println("[LPR] Обрыв при чтении control file.");
-          client.stop();
-          return;
-        }
-        remaining -= toRead;
-        updateLed();
-      }
-
-      uint8_t term;
-      readExact(client, &term, 1, IO_TIMEOUT_MS);
-      sendAck(client);
-
-    } else if (subcmd == 0x03) {
-      int hlen = readLine(client, lineBuf, sizeof(lineBuf), IO_TIMEOUT_MS);
-      if (hlen < 0) { Serial.println("[LPR] Таймаут заголовка data file."); break; }
-
-      long size = atol(lineBuf);
-      Serial.printf("[LPR] Data file (задание печати), размер=%ld: %s\n", size, lineBuf);
-      sendAck(client);
-      setLedState(LED_STATE_PRINTING);
-
-      // ВНИМАНИЕ: встроенный LPR-клиент Windows (LPR Port Monitor) известен
-      // тем, что не знает реальный размер job'а заранее и часто присылает
-      // здесь неправдоподобно огромное/мусорное число, просто стримя данные
-      // и закрывая соединение по завершении. Поэтому заявленному размеру
-      // доверяем только если он выглядит разумно; иначе переходим в
-      // потоковый режим — читаем и сразу форвардим в принтер, пока клиент
-      // не закроет соединение (или не истечёт таймаут простоя).
-      const long LPR_SANE_SIZE_LIMIT = 200L * 1024 * 1024; // 200 МБ
-      bool sizeIsSane = (size > 0 && size <= LPR_SANE_SIZE_LIMIT);
-
-      if (!sizeIsSane) {
-        Serial.println("[LPR] Заявленный размер выглядит некорректным (типичная особенность "
-                        "Windows LPR-клиента) — переключаюсь в потоковый режим.");
-      }
-
-      uint32_t fileBytes = 0;
-      bool ok = true;
-
-      if (sizeIsSane) {
-        long remaining = size;
-        while (remaining > 0 && ok) {
-          int avail = client.available();
-          if (avail > 0) {
-            size_t toRead = (size_t)avail > (size_t)remaining ? (size_t)remaining : (size_t)avail;
-            if (toRead > CHUNK_SIZE) toRead = CHUNK_SIZE;
-            int n = client.read(chunkBuffer, toRead);
-            if (n > 0) {
-              if (!sendToPrinter(chunkBuffer, n)) {
-                Serial.println("[USB] Ошибка записи в принтер, прерываем job.");
-                ok = false;
-                break;
-              }
-              remaining -= n;
-              fileBytes += n;
-            }
-          } else {
-            if (!client.connected()) {
-              Serial.println("[LPR] Соединение закрыто раньше заявленного размера — "
-                              "печатаем то, что успели получить.");
-              break;
-            }
-            delay(1);
-          }
-          updateLed();
-        }
-        // Заявленный терминатор 0x00 ждём с коротким таймаутом — если его
-        // не будет (клиент уже закрыл сокет), это не считаем ошибкой.
-        uint8_t term;
-        readExact(client, &term, 1, 1000);
-        sendAck(client);
-      } else {
-        // Потоковый режим: льём всё, что приходит, пока клиент не отключится
-        // или не наступит пауза дольше IO_TIMEOUT_MS.
-        uint32_t lastDataMs = millis();
-        while (client.connected() || client.available() > 0) {
-          int avail = client.available();
-          if (avail > 0) {
-            int toRead = avail > (int)CHUNK_SIZE ? (int)CHUNK_SIZE : avail;
-            int n = client.read(chunkBuffer, toRead);
-            if (n > 0) {
-              lastDataMs = millis();
-              fileBytes += n;
-              if (!sendToPrinter(chunkBuffer, n)) {
-                Serial.println("[USB] Ошибка записи в принтер, прерываем job.");
-                ok = false;
-                break;
-              }
-            }
-          } else {
-            if (millis() - lastDataMs > IO_TIMEOUT_MS) {
-              Serial.println("[LPR] Таймаут простоя в потоковом режиме, завершаем job.");
-              break;
-            }
-            delay(2);
-          }
-          updateLed();
-        }
-        // Терминатор/ACK в этом режиме не гарантирован протоколом клиента —
-        // не настаиваем на нём.
-      }
-
-      jobBytes += fileBytes;
-      Serial.printf("[LPR] Data file принят: %u байт.\n", fileBytes);
-
-      if (!ok) break;
-
-    } else {
-      Serial.printf("[LPR] Неизвестная подкоманда 0x%02X, закрываем.\n", subcmd);
+      // Already submitted USB bytes cannot be recalled.
+      jobOk = false;
       break;
     }
+    if (subcmd != 0x02 && subcmd != 0x03) {
+      sendLprNack(client);
+      jobOk = false;
+      break;
+    }
+    if (readLine(client, lineBuf, sizeof(lineBuf), IO_TIMEOUT_MS) < 0) {
+      sendLprNack(client);
+      jobOk = false;
+      break;
+    }
+    // Parse the decimal size without signed overflow. Preserve the existing
+    // Windows streaming fallback for zero or implausibly large data sizes.
+    const char *p = lineBuf;
+    const uint32_t limit = 200UL * 1024 * 1024;
+    uint32_t size = 0;
+    bool digits = (*p >= '0' && *p <= '9');
+    bool oversized = false;
+    while (*p >= '0' && *p <= '9') {
+      uint32_t d = uint32_t(*p++ - '0');
+      if (size > (limit - d) / 10) oversized = true;
+      if (!oversized) size = size * 10 + d;
+    }
+    if (!digits || *p != ' ' || !p[1] ||
+        (subcmd == 0x02 && (oversized || size == 0))) {
+      sendLprNack(client);
+      jobOk = false;
+      break;
+    }
+    const bool control = subcmd == 0x02;
+    const bool streaming = !control && (oversized || size == 0);
+    if (!control && !printerReady) {
+      sendLprNack(client);
+      jobOk = false;
+      break;
+    }
+    sendAck(client); // header accepted, not a completion confirmation
+    if (!control) setLedState(LED_STATE_PRINTING);
+    uint32_t remaining = size;
+    uint32_t lastDataMs = millis();
+    while (streaming || remaining > 0) {
+      int avail = client.available();
+      if (avail > 0) {
+        size_t nWant = (size_t)avail;
+        if (nWant > CHUNK_SIZE) nWant = CHUNK_SIZE;
+        if (!streaming && nWant > remaining) nWant = remaining;
+        int n = client.read(chunkBuffer, nWant);
+        if (n > 0) {
+          lastDataMs = millis();
+          if (!streaming) remaining -= (uint32_t)n;
+          if (!control) {
+            jobBytes += (uint32_t)n;
+            usbPending = true; // even a failed submit may have sent a prefix
+            if (!sendToPrinter(chunkBuffer, (size_t)n)) {
+              jobOk = false;
+              break;
+            }
+          }
+        }
+      } else if (!client.connected()) {
+        if (!streaming) jobOk = false;
+        break;
+      }
+      if (millis() - lastDataMs > IO_TIMEOUT_MS) {
+        jobOk = false;
+        break;
+      }
+      updateLed();
+      delay(1);
+    }
+    if (!streaming && jobOk) {
+      uint8_t term = 0xff;
+      if (!readExact(client, &term, 1, IO_TIMEOUT_MS) || term != 0) jobOk = false;
+    }
+    // Wait for USB completion BEFORE acknowledging the data file.
+    // Always drain an attempted transfer, including on failure.
+    if (usbPending) {
+      bool flushed = flushPrinterQueue(10000);
+      usbPending = false;
+      jobOk = jobOk && flushed;
+    }
+    if (!jobOk) {
+      sendLprNack(client);
+      break;
+    }
+    if (streaming) {
+      // No unambiguous file terminator in the legacy Windows fallback.
+      // Never send a final success ACK for this non-framed mode.
+      Serial.println("[LPR] Потоковый режим: USB завершён, финальный ACK не отправлен.");
+      break;
+    }
+    sendAck(client);
   }
-
-  Serial.printf("[LPR] Job завершён. Байт задания печати: %u\n", jobBytes);
-
-  // Ждём реального завершения всех уже отправленных в очередь передач
-  // и сверяем итоговый статус ошибок — до этого момента jobBytes
-  // отражает только то, что мы прочитали из сети, а не то, что точно
-  // без ошибок доехало до принтера по USB.
-  if (jobBytes > 0) {
-    bool flushOk = flushPrinterQueue(10000);
-    Serial.println(flushOk ? "[LPR] Очередь USB подтвердила успешную отправку." :
-                              "[LPR] Внимание: очередь USB сообщила об ошибке/таймауте на хвосте задания.");
+  if (usbPending) {
+    bool flushed = flushPrinterQueue(10000);
+    jobOk = jobOk && flushed;
   }
+  Serial.printf("[LPR] Job: %u байт. %s\n", jobBytes,
+                jobOk ? "USB-передача без обнаруженных ошибок." : "Задание не подтверждено (ошибка/обрыв/таймаут).");
 }
 
 void handleLprClient(WiFiClient &client) {

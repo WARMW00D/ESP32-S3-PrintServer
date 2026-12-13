@@ -1,6 +1,6 @@
 # ESP32-S3-PrintServer
 
-**Version 1.2.0**
+**Version 1.2.1 (test)**
 
 [Русская версия](README_ru.md)
 
@@ -31,6 +31,10 @@ requires phone testing; no Mopria or IPP Everywhere certification is claimed.
 Current scope: **A4 portrait, 300/600 dpi (600 default), monochrome, simplex or HP P2015d duplex, one copy, one active job**,
 including multi-page documents. Supported PWG types are `black_1`,
 `sgray_1` and `sgray_8`, with ordered dithering for gray and 6.35 mm margins.
+
+### New in 1.2.1 — USB and LPR reliability (test)
+
+RAW retains write failures in the final job log even if the USB queue drains successfully. LPR validates framed file lengths and zero terminators, rejects failed transfers with a nonzero ACK, and waits for USB completion before acknowledging a data file. The legacy Windows streaming fallback remains available without a final success ACK. The existing USB queue and IPP compression are unchanged. Physical printing is not confirmed by an ACK. This test revision has not been built or hardware-tested.
 
 ### New in 1.2.0 — HP raster compression
 
