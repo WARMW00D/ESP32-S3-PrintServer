@@ -26,6 +26,6 @@
   },
   "scope": "Experimental IPP / A4 portrait / 600 dpi default (300 supported) / monochrome / simplex or HP P2015d duplex / one copy / PCL mode 2 PackBits / blank-row skipping / buffered USB output",
   "hardware_tested": false,
-  "version": "1.7.0",
+  "version": "1.2.0",
   "build_verified": false
 }

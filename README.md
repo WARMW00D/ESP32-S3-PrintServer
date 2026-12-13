@@ -1,6 +1,6 @@
 # ESP32-S3-PrintServer
 
-**Version 1.7.0**
+**Version 1.2.0**
 
 [Русская версия](README_ru.md)
 
@@ -32,7 +32,7 @@ Current scope: **A4 portrait, 300/600 dpi (600 default), monochrome, simplex or 
 including multi-page documents. Supported PWG types are `black_1`,
 `sgray_1` and `sgray_8`, with ordered dithering for gray and 6.35 mm margins.
 
-### New in 1.7.0 — HP raster compression
+### New in 1.2.0 — HP raster compression
 
 IPP converts PWG Raster to PCL 5 using lossless raster compression mode 2
 (TIFF PackBits), trims trailing white bytes and skips blank rows using Raster
