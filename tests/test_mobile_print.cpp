@@ -6,7 +6,26 @@
 using namespace mobileprint;
 std::vector<uint8_t> printed;
 bool usbReady=true, usbOk=true, flushOk=true, active=false;
-bool writer(const uint8_t *p,size_t n) { if(!usbOk)return false;printed.insert(printed.end(),p,p+n);return true; }
+size_t writes=0;
+bool writer(const uint8_t *p,size_t n) { if(!usbOk)return false;++writes;printed.insert(printed.end(),p,p+n);return true; }
+// Decode PwgRaster's PCL rows: ESC*b#Y skips white rows, ESC*b#W carries one
+// PackBits (method 2) row that PCL zero-fills to the full width.
+std::vector<std::vector<uint8_t>> pclRows(const std::vector<uint8_t>&pcl,size_t width){
+  std::vector<std::vector<uint8_t>> rows;size_t i=0;
+  while(i+3<pcl.size()){
+    if(pcl[i]==27&&pcl[i+1]=='*'&&pcl[i+2]=='b'){
+      size_t j=i+3;unsigned n=0;while(j<pcl.size()&&isdigit(pcl[j]))n=n*10+(pcl[j++]-'0');
+      assert(j<pcl.size());char c=char(pcl[j]);
+      if(c=='Y'){for(unsigned k=0;k<n;++k)rows.emplace_back(width,0);i=j+1;continue;}
+      if(c=='M'){assert(n==2);i=j+1;continue;}
+      if(c=='W'){std::vector<uint8_t> row;size_t p=j+1,end=p+n;assert(end<=pcl.size());
+        while(p<end){uint8_t ctl=pcl[p++];assert(ctl!=128);if(ctl<128){row.insert(row.end(),pcl.begin()+p,pcl.begin()+p+ctl+1);p+=ctl+1;}else row.insert(row.end(),size_t(257-ctl),pcl[p++]);}
+        assert(p==end&&row.size()<=width&&!row.empty());row.resize(width,0);rows.push_back(row);i=end;continue;}
+    }
+    ++i;
+  }
+  return rows;
+}
 bool ready(){return usbReady;}
 bool flush(){return flushOk;}
 void activity(bool v){active=v;}
@@ -47,21 +66,36 @@ int main(int argc,char **argv){
   PwgRaster d(writer);decode(raster(),d);assert(d.finish());assert(d.pages()==1);
   std::string pcl(printed.begin(),printed.end());assert(pcl.find("@PJL ENTER LANGUAGE=PCL")!=pcl.npos);assert(pcl.find("\033*r2330S")!=pcl.npos);
   // Every emitted row of an all-white image must remain white after polarity conversion.
-  size_t pos=0,rows=0;while((pos=pcl.find("\033*b292W",pos))!=pcl.npos){pos+=7;for(size_t k=0;k<292;++k)assert(printed[pos+k]==0);pos+=292;++rows;}assert(rows==3358);
+  // An all-white page needs no raster rows at all: compression mode 2 is set and every row is skipped.
+  assert(pcl.find("\033*b2M")!=pcl.npos);assert(pclRows(printed,292).empty());assert(pcl.find("\033*rB\f")!=pcl.npos);
   printed.clear();d.reset();decode(raster(1,3),d);assert(d.finish());
   d.reset();decode(raster(8,18),d);assert(d.finish());
   // DeviceK all-black must stay black, with unused trailing PCL bits cleared.
   printed.clear();d.reset();auto black=raster(1,3);
   for(size_t i=4+1796;i<black.size();){++i;for(int run=0;run<3;++run){++i;black[i++]=255;}}
-  decode(black,d);assert(d.finish());pcl.assign(printed.begin(),printed.end());pos=pcl.find("\033*b292W")+7;
-  for(size_t k=0;k<291;++k) assert(printed[pos+k]==255);
-  assert(printed[pos+291]==0xc0);
+  writes=0;decode(black,d);assert(d.finish());
+  {auto rows=pclRows(printed,292);assert(rows.size()==3358);
+   for(auto&r:rows){for(size_t k=0;k<291;++k)assert(r[k]==255);assert(r[291]==0xc0);}}
+  // Rows are compressed and USB writes are batched instead of two per row.
+  assert(printed.size()<3358*20);assert(writes<3358/10);
   // 600 dpi uses genuine double-sized input, doubled crop and matching PCL units.
   printed.clear();d.reset();decode(raster(8,18,600),d);assert(d.finish());
   pcl.assign(printed.begin(),printed.end());
   assert(pcl.find("\033&u600D\033*p0X\033*p150Y\033*t600R")!=pcl.npos);
   assert(pcl.find("\033*r4660S\033*r6716T")!=pcl.npos);
-  pos=0;rows=0;while((pos=pcl.find("\033*b583W",pos))!=pcl.npos){pos+=7;for(size_t k=0;k<583;++k)assert(printed[pos+k]==0);pos+=583;++rows;}assert(rows==6716);
+  assert(pclRows(printed,583).empty());
+  // Mixed page: white rows are skipped with Raster Y Offset, black rows land on the same output row.
+  {printed.clear();d.reset();std::vector<uint8_t> v={'R','a','S','2'};auto p=page(8,18);p.resize(1796);
+   for(unsigned y=0;y<3508;++y){p.push_back(0);uint8_t g=(y>=1000&&y<1010)?0:255;unsigned left=2480;while(left){unsigned run=std::min(128u,left);p.push_back(run-1);p.push_back(g);left-=run;}}
+   v.insert(v.end(),p.begin(),p.end());decode(v,d);assert(d.finish());auto rows=pclRows(printed,292);
+   assert(rows.size()==1010-75);
+   for(size_t y=0;y<rows.size();++y){bool black=y>=1000-75;for(size_t k=0;k<291;++k)assert(rows[y][k]==(black?255:0));assert(rows[y][291]==(black?0xc0:0));}}
+  // PackBits round trip on random rows of every length up to a 600 dpi row.
+  {std::vector<uint8_t> out(583+583/128+1);srand(7);
+   for(unsigned t=0;t<4000;++t){std::vector<uint8_t> in(1+t%583);for(auto&b:in)b=rand()%3?uint8_t(t%5?0:255):uint8_t(rand());
+    size_t n=packBits(in.data(),in.size(),out.data());assert(n<=in.size()+in.size()/128+1);
+    std::vector<uint8_t> back;size_t q=0;while(q<n){uint8_t c=out[q++];assert(c!=128);if(c<128){back.insert(back.end(),out.begin()+q,out.begin()+q+c+1);q+=c+1;}else back.insert(back.end(),size_t(257-c),out[q++]);}
+    assert(back==in);}}
   d.reset();decode(raster(1,3,600),d);assert(d.finish());
   d.reset();decode(raster(1,18,600),d);assert(d.finish());
   // PCL duplex modes for HP P2015d: long-edge (1) and short-edge (2).
@@ -74,7 +108,7 @@ int main(int argc,char **argv){
   d.reset();auto truncated=raster();truncated.pop_back();for(uint8_t b:truncated){while(d.pending())assert(d.drain());assert(d.feed(b));}assert(!d.finish());
   d.reset();auto wrong=raster();put32(wrong,4+276,1200);bool rejected=false;for(uint8_t b:wrong){if(!d.feed(b)){rejected=true;break;}}assert(rejected);
   d.reset();auto badRun=raster();badRun[4+1796+1]=128;rejected=false;for(uint8_t b:badRun){if(!d.feed(b)){rejected=true;break;}}assert(rejected);
-  d.reset();usbOk=false;rejected=false;for(uint8_t b:raster()){if(!d.feed(b)){rejected=true;break;}}assert(rejected);usbOk=true;
+  d.reset();usbOk=false;rejected=false;for(uint8_t b:raster()){if(!d.feed(b)){rejected=true;break;}}assert(rejected || !d.finish());assert(d.usbError());usbOk=true;
   auto r=request(ValidateJob);r.integer("copies",2);r.end();RequestParser parser;int result=0;for(uint8_t b:r.bytes)result=parser.feed(b);assert(result==1&&parser.request().status==AttributesUnsupported);
   r=request(ValidateJob);r.text(0x44,"sides","two-sided-long-edge");r.end();parser.reset();for(uint8_t b:r.bytes)result=parser.feed(b);assert(result==1&&parser.request().status==Ok&&parser.request().sides=="two-sided-long-edge");
   r=request(ValidateJob);r.text(0x49,"document-format","application/pdf");r.end();parser.reset();for(uint8_t b:r.bytes)result=parser.feed(b);assert(result==1&&parser.request().status==FormatUnsupported);

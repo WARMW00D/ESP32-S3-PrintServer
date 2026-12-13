@@ -312,7 +312,12 @@ class Server {
     bool valid = raster_.finish();
     if (!valid) {
       Serial.printf("[IPP] Raster error: %s\n", raster_.error());
-      failActive("document-format-error"); status(s, BadRequest, "Invalid or truncated PWG raster"); return;
+      // finish() also flushes buffered rows, so a USB failure can surface here.
+      const bool usb = raster_.usbError();
+      failActive(usb ? "aborted-by-system" : "document-format-error");
+      if (usb) status(s, InternalError, "USB transfer failed");
+      else status(s, BadRequest, "Invalid or truncated PWG raster");
+      return;
     }
     if (!flush_()) { failActive("aborted-by-system"); status(s, InternalError, "USB transfer failed"); return; }
     Job *j = job(s.jobId); j->state = 9; j->reason = "none";
@@ -322,17 +327,22 @@ class Server {
   void service(Slot &s) {
     if (!s.used) return;
     if (s.jobId && s.jobId != activeId_) { status(s, NotPossible, "Job canceled or aborted"); return; }
-    // Pending raster rows are output even when the sender is waiting for a response.
-    if (s.accepted && raster_.pending()) {
-      if (!raster_.drain()) { failActive("aborted-by-system"); status(s, InternalError, "USB transfer failed"); }
-      else s.last = millis();
-      return;
-    }
-    if (uint32_t(millis()-s.last) > 30000) {
+    if (!(s.accepted && raster_.pending()) && uint32_t(millis()-s.last) > 30000) {
       if (s.jobId == activeId_ && s.jobId) failActive("job-data-timeout");
       httpError(s, "408 Request Timeout"); return;
     }
-    for (unsigned budget = 0; budget < 512 && s.used; ++budget) {
+    // Up to ~25 ms per poll: decode and drain many raster rows per loop()
+    // pass instead of exactly one, while queries still get served between.
+    const uint32_t started = millis();
+    for (unsigned budget = 0; budget < 16384 && s.used; ++budget) {
+      // Pending raster rows are output even when the sender is waiting for a response.
+      if (s.accepted && raster_.pending()) {
+        if (!raster_.drain()) { failActive("aborted-by-system"); status(s, InternalError, "USB transfer failed"); return; }
+        s.last = millis();
+        if (uint32_t(millis() - started) > 25) return;
+        continue;
+      }
+      if (uint32_t(millis() - started) > 25) return;
       if (!s.headersDone) {
         if (!s.client.available()) break;
         char c = char(s.client.read()); s.last = millis(); s.headers += c;
@@ -357,11 +367,14 @@ class Server {
       } else {
         if (!raster_.feed(uint8_t(b))) {
           Serial.printf("[IPP] Raster error: %s\n", raster_.error());
-          failActive("document-format-error"); status(s, BadRequest, "Unsupported or malformed PWG raster"); return;
+          const bool usb = raster_.usbError();
+          failActive(usb ? "aborted-by-system" : "document-format-error");
+          status(s, usb ? InternalError : BadRequest, usb ? "USB transfer failed" : "Unsupported or malformed PWG raster"); return;
         }
-        if (raster_.pending()) return;
       }
     }
+    // Never complete or close while decoded rows still wait for USB.
+    if (s.used && s.accepted && raster_.pending()) return;
     if (s.used && !s.client.connected() && !s.client.available()) {
       // Content-Length may end on the last octet even after the peer sent FIN.
       if (s.headersDone && !s.chunked && !s.remaining) { complete(s); return; }
