@@ -1,5 +1,5 @@
 {
-  "base_commit": "54e7ebac9f55bf8cd2c92f967bb655dfe9a4e54e",
+  "base_commit": "0023898fe4fa34729e1d7bcf746fa7c504857bda",
   "arduino_core": "3.3.12",
   "fqbn": "esp32:esp32:esp32s3:CDCOnBoot=default,USBMode=default,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi",
   "libraries": {
@@ -26,6 +26,6 @@
   },
   "scope": "Experimental IPP / A4 portrait / 600 dpi default (300 supported) / monochrome / simplex or HP P2015d duplex / one copy / PCL mode 2 PackBits / blank-row skipping / buffered USB output",
   "hardware_tested": false,
-  "version": "1.2.1",
+  "version": "1.2.2",
   "build_verified": false
 }

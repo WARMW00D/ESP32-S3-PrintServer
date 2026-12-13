@@ -1,6 +1,6 @@
 # ESP32-S3-PrintServer
 
-**Version 1.2.1 (test)**
+**Version 1.2.2 (test)**
 
 [Русская версия](README_ru.md)
 
@@ -31,6 +31,10 @@ requires phone testing; no Mopria or IPP Everywhere certification is claimed.
 Current scope: **A4 portrait, 300/600 dpi (600 default), monochrome, simplex or HP P2015d duplex, one copy, one active job**,
 including multi-page documents. Supported PWG types are `black_1`,
 `sgray_1` and `sgray_8`, with ordered dithering for gray and 6.35 mm margins.
+
+### New in 1.2.2 — OLED diagnostics (test)
+
+The SSD1306 is probed at 0x3C and 0x3D before initialization. The status dashboard shows the I²C response, address and display state. Test OLED flashes all pixels for approximately 500 ms, then restores the IP and restarts the 30-minute burn-in protection timer. A missing display can be retried using the button. I²C ACK does not prove pixel operation; verify visually. Hardware and firmware build not yet verified.
 
 ### New in 1.2.1 — USB and LPR reliability (test)
 

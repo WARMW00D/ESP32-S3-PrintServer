@@ -181,6 +181,10 @@ Adafruit_NeoPixel pixel(RGB_LED_COUNT, RGB_LED_PIN, NEO_GRB + NEO_KHZ800);
 #if ENABLE_OLED_DISPLAY
 Adafruit_SSD1306 oled(OLED_SCREEN_WIDTH, OLED_SCREEN_HEIGHT, &Wire, OLED_RESET_PIN);
 bool oledReady = false;
+uint8_t oledDetectedAddress = 0;
+String oledLastShown;
+bool oledTestActive = false;
+unsigned long oledTestStarted = 0;
 
 // Защита от выгорания: статичный текст (IP-адрес) на одном и том же
 // месте экрана долгие часы/дни способен "выжечь" пиксели OLED-матрицы.
@@ -319,9 +323,18 @@ void updateLed() {
 // физически не подключён (или не тот I2C-адрес), begin() вернёт false —
 // в этом случае просто оставляем oledReady=false и дальше по коду
 // молча пропускаем все попытки что-то на него вывести, без зависаний.
+bool oledProbe(uint8_t address) {
+  Wire.beginTransmission(address);
+  return Wire.endTransmission() == 0;
+}
 void initOled() {
   Wire.begin(OLED_SDA_PIN, OLED_SCL_PIN);
-  oledReady = oled.begin(SSD1306_SWITCHCAPVCC, OLED_I2C_ADDRESS);
+  Wire.setTimeOut(50);
+  oledDetectedAddress = oledProbe(0x3C) ? 0x3C : oledProbe(0x3D) ? 0x3D : 0;
+  oledReady = oledDetectedAddress && oled.begin(SSD1306_SWITCHCAPVCC, oledDetectedAddress, true, false);
+  oledTestActive = false;
+  oledBurnInProtected = false;
+  oledLastShown = "";
   if (!oledReady) {
     Serial.println("[OLED] Дисплей не найден на шине I2C — пропускаем (проверьте подключение/адрес).");
     return;
@@ -350,7 +363,7 @@ void initOled() {
   oled.setFont(&OLED_FONT);
   oled.clearDisplay();
   oled.display();
-  Serial.println("[OLED] Дисплей найден и готов.");
+  Serial.printf("[OLED] Дисплей отвечает по адресу 0x%02X.\n", oledDetectedAddress);
   oledOnSinceMs = millis();
   showOledSplash();
 }
@@ -428,7 +441,12 @@ void drawOledIpLineAutoSize(const String &text) {
 
 void updateOledIp(const String &ip) {
   if (!oledReady) return;
-  if (oledBurnInProtected) return; // экран уже погашен насовсем до перезагрузки
+  if (oledTestActive) {
+    if (millis() - oledTestStarted < 500) return;
+    oledTestActive = false;
+    oledLastShown = "";
+  }
+  if (oledBurnInProtected) return;
 
   if (millis() - oledOnSinceMs >= OLED_BURN_IN_PROTECT_MS) {
     oledBurnInProtected = true;
@@ -440,9 +458,8 @@ void updateOledIp(const String &ip) {
 
   // Перерисовываем, только когда IP реально изменился — не дёргаем
   // шину I2C впустую на каждой итерации loop().
-  static String lastShown = "\x01"; // заведомо не равно ни одному реальному IP
-  if (ip == lastShown) return;
-  lastShown = ip;
+  if (ip == oledLastShown) return;
+  oledLastShown = ip;
 
   oled.clearDisplay();
   drawOledIpLineAutoSize(ip);
@@ -857,6 +874,37 @@ String jsonEscape(const String &s) {
   return out;
 }
 
+void handleOledTest() {
+  if (!requirePortalAuth()) return;
+#if ENABLE_OLED_DISPLAY
+  if (mobileIpp.busy() || printerIsBusyPrinting) {
+    configServer.send(409, "application/json", "{\"ok\":false,\"reason\":\"busy\"}");
+    return;
+  }
+  // Recover a disconnected or newly connected display on explicit request.
+  if (!oledReady || !oledProbe(oledDetectedAddress)) initOled();
+  if (!oledReady || !oledProbe(oledDetectedAddress)) {
+    oledReady = false;
+    configServer.send(503, "application/json", "{\"ok\":false,\"reason\":\"not_found\"}");
+    return;
+  }
+  if (oledTestActive) {
+    configServer.send(409, "application/json", "{\"ok\":false,\"reason\":\"busy\"}");
+    return;
+  }
+  oledBurnInProtected = false;
+  oledOnSinceMs = millis();
+  oledLastShown = "";
+  oled.fillScreen(SSD1306_WHITE);
+  oled.display();
+  oledTestStarted = millis();
+  oledTestActive = true;
+  configServer.send(200, "application/json", "{\"ok\":true}");
+#else
+  configServer.send(503, "application/json", "{\"ok\":false,\"reason\":\"disabled\"}");
+#endif
+}
+
 void handleApiStatus() {
   if (!requirePortalAuth()) return;
   String printerState;
@@ -885,6 +933,18 @@ void handleApiStatus() {
   j += "\"ip\":\"" + WiFi.localIP().toString() + "\",";
   j += "\"mac\":\"" + WiFi.macAddress() + "\",";
   j += "\"rssi\":" + String(WiFi.RSSI());
+  j += "},";
+  j += "\"oled\":{";
+#if ENABLE_OLED_DISPLAY
+  const bool oledResponding = oledDetectedAddress && oledProbe(oledDetectedAddress);
+  j += "\"enabled\":true,";
+  j += "\"responding\":" + String(oledResponding ? "true" : "false") + ",";
+  j += "\"ready\":" + String(oledReady && oledResponding ? "true" : "false") + ",";
+  j += "\"address\":\"" + (oledResponding ? String("0x") + String(oledDetectedAddress, HEX) : String("")) + "\",";
+  j += "\"state\":\"" + String(!oledResponding ? "not_found" : !oledReady ? "init_error" : oledTestActive ? "testing" : oledBurnInProtected ? "sleep" : "on") + "\"";
+#else
+  j += "\"enabled\":false,\"responding\":false,\"ready\":false,\"address\":\"\",\"state\":\"disabled\"";
+#endif
   j += "},";
   j += "\"system\":{";
   j += "\"uptime\":" + String(millis() / 1000) + ",";
@@ -1020,13 +1080,24 @@ ol b{color:#e2e8f0}
     <h2>Android / Poco · IPP</h2>
     <ol data-i18n-html="setupAndroid"></ol>
   </div>
-  <div class="foot">ESP32 Print Server</div>
+  <div class="card" style="margin-top:14px">
+    <h2>OLED · SSD1306</h2>
+    <div class="row"><span class="k" data-i18n="state">-</span><span class="v" id="o-state">—</span></div>
+    <div class="row"><span class="k">I²C</span><span class="v" id="o-addr">—</span></div>
+    <button class="btn btn-primary" id="o-test" onclick="testOled()" data-i18n="oledTest">-</button>
+    <div class="raw" id="o-result" role="status"></div>
+  </div>
+  <div class="foot">ESP32 Print Server · 1.2.2</div>
 </div>
 
 <script>
 var LANG = "__LANG__";
 var T = {
   ru: {
+    oledTest: 'Тест OLED / включить экран',
+    oledStates: {on:'Включён',sleep:'Погашен (защита)',testing:'Тест',not_found:'Нет ответа I²C',init_error:'Ошибка инициализации',disabled:'Отключён в прошивке'},
+    oledOk: 'Проверьте вспышку всех пикселей. Затем вернётся IP.',
+    oledFail: 'Тест недоступен: ',
     subtitle: 'WiFi \u2192 USB \u043c\u043e\u0441\u0442',
     printer: '\u041f\u0420\u0418\u041d\u0422\u0415\u0420',
     usbConn: '\u041f\u041e\u0414\u041a\u041b\u042e\u0427\u0415\u041d\u0418\u0415 \u041f\u041e USB',
@@ -1059,6 +1130,10 @@ var T = {
     h: '\u0447 ', m: '\u043c ', s: '\u0441', defPrinter: '\u044d\u0442\u043e\u0433\u043e \u043f\u0440\u0438\u043d\u0442\u0435\u0440\u0430'
   },
   en: {
+    oledTest: 'Test OLED / wake display',
+    oledStates: {on:'On',sleep:'Sleeping (protection)',testing:'Testing',not_found:'No I²C response',init_error:'Initialization error',disabled:'Disabled in firmware'},
+    oledOk: 'Check the all-pixel flash. The IP will return.',
+    oledFail: 'Test unavailable: ',
     subtitle: 'WiFi \u2192 USB bridge',
     printer: 'PRINTER', usbConn: 'USB CONNECTION', state: 'Status',
     manufacturer: 'Manufacturer', model: 'Model', serial: 'Serial number',
@@ -1098,9 +1173,17 @@ function applyI18n(){
   });
 }
 
+function testOled(){
+  $('o-test').disabled=true;
+  fetch('/api/oled-test',{method:'POST'}).then(function(r){return r.json()}).then(function(d){
+    $('o-result').textContent=d.ok?T[LANG].oledOk:T[LANG].oledFail+(T[LANG].oledStates[d.reason]||d.reason);
+  }).catch(function(){ $('o-result').textContent=T[LANG].oledFail+'HTTP'; }).finally(function(){ $('o-test').disabled=false; update(); });
+}
 function update(){
   fetch('/api/status').then(function(r){return r.json()}).then(function(d){
     $('ipaddr').textContent = d.wifi.ip;
+    $('o-state').textContent = T[LANG].oledStates[d.oled.state] || d.oled.state;
+    $('o-addr').textContent = d.oled.address || '—';
 
     var st=d.printer.state;
     if(st==='ready') setB('p-state','b-green',T[LANG].stReady);
@@ -1319,6 +1402,7 @@ void ensurePortalRunning() {
   configServer.on("/set-portal-pass", HTTP_POST, handlePortalPasswordSave);
   configServer.on("/api/wifi-scan", HTTP_GET, handleWifiScanApi);
   configServer.on("/api/status", HTTP_GET, handleApiStatus);
+  configServer.on("/api/oled-test", HTTP_POST, handleOledTest);
   configServer.on(UPNP_DESCRIPTION_PATH, HTTP_GET, handleUpnpDescription);
   configServer.onNotFound(handleConfigNotFound);
   configServer.begin();
