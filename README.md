@@ -1,5 +1,7 @@
 # ESP32-S3-PrintServer
 
+**Version 1.7.0**
+
 [Русская версия](README_ru.md)
 
 Turn a plain USB printer into a WiFi network printer using an ESP32-S3 as a
@@ -26,9 +28,19 @@ converts scanlines into PCL 5 for **HP LaserJet P2015**. It advertises
 `_ipp._tcp` via mDNS. Android Default Print Service / Mopria compatibility
 requires phone testing; no Mopria or IPP Everywhere certification is claimed.
 
-Initial scope: **A4 portrait, 300 dpi, monochrome, simplex, one copy, one active job**,
+Current scope: **A4 portrait, 300/600 dpi (600 default), monochrome, simplex or HP P2015d duplex, one copy, one active job**,
 including multi-page documents. Supported PWG types are `black_1`,
 `sgray_1` and `sgray_8`, with ordered dithering for gray and 6.35 mm margins.
+
+### New in 1.7.0 — HP raster compression
+
+IPP converts PWG Raster to PCL 5 using lossless raster compression mode 2
+(TIFF PackBits), trims trailing white bytes and skips blank rows using Raster
+Y Offset. PCL output is buffered in 1 KiB blocks, and raster processing is
+batched to reduce overhead. This reduces USB traffic, especially on text pages.
+RAW 9100 and LPR 515 remain unchanged: driver-generated data passes through
+without recompression. The new compression code has not yet been validated
+on physical hardware.
 
 Connect the phone to the same Wi-Fi network or the ESP32 access point,
 enable Android Default Print Service or Mopria, and select **HP P2015 ESP32**.
@@ -36,12 +48,11 @@ Add the board's IP manually if discovery fails. Start with
 `tests/test-page.pdf`; see [LOCAL_TEST_en.md](LOCAL_TEST_en.md).
 
 IPP owns USB while a job is active, preventing RAW/LPR/PJL interleaving.
-IPP status/cancel sockets are serviced between raster rows. Existing RAW/LPR
-handlers still block the main loop during their jobs; individual USB row
+IPP status/cancel sockets are serviced between bounded raster-processing batches. Existing RAW/LPR
+handlers still block the main loop during their jobs; buffered USB
 writes and the final flush can wait for the printer.
 
-**AirPrint, Bluetooth, native PDF/JPEG input, 600 dpi and duplex are not
-implemented.** The Android print service must rasterize PDFs. Cancellation
+**AirPrint, Bluetooth and native PDF/JPEG input are not implemented.** The Android print service must rasterize PDFs. Cancellation
 cannot retract pages already sent or printed. A completed IPP job means the
 USB transfer succeeded, not that physical paper output was confirmed.
 The portal password does not protect port 631.
