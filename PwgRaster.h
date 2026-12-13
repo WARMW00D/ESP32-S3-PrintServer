@@ -12,6 +12,34 @@ inline uint32_t be32(const uint8_t *p) {
          (uint32_t(p[2]) << 8) | p[3];
 }
 
+// PCL compression method 2 (TIFF PackBits). Control byte 0..127 means
+// 1..128 literal bytes follow; 129..255 means repeat the next byte
+// 257-control times (2..128). Output never exceeds n + ceil(n / 128).
+inline size_t packBits(const uint8_t *in, size_t n, uint8_t *out) {
+  size_t i = 0, o = 0;
+  while (i < n) {
+    size_t run = 1;
+    while (i + run < n && run < 128 && in[i + run] == in[i]) ++run;
+    if (run >= 2) {
+      out[o++] = uint8_t(257 - run);
+      out[o++] = in[i];
+      i += run;
+      continue;
+    }
+    // Literal block: stop before a run of three equal bytes (cheaper as a run).
+    const size_t start = i;
+    size_t len = 0;
+    while (i < n && len < 128) {
+      if (i + 2 < n && in[i] == in[i + 1] && in[i] == in[i + 2]) break;
+      ++i; ++len;
+    }
+    out[o++] = uint8_t(len - 1);
+    memcpy(out + o, in + start, len);
+    o += len;
+  }
+  return o;
+}
+
 class PwgRaster {
  public:
   typedef bool (*Writer)(const uint8_t *, size_t);
@@ -19,8 +47,10 @@ class PwgRaster {
   void reset() {
     state_ = Sync; pos_ = rowPos_ = row_ = pages_ = repeat_ = run_ = 0;
     started_ = pageOpen_ = false; error_ = nullptr;
+    outLen_ = 0; blankRows_ = 0;
   }
   const char *error() const { return error_; }
+  bool usbError() const { return error_ && strcmp(error_, "USB write failed") == 0; }
   bool pending() const { return state_ == Emit; }
   uint32_t pages() const { return pages_; }
   bool started() const { return started_; }
@@ -40,7 +70,7 @@ class PwgRaster {
       case Header:
         header_[pos_++] = byte;
         if (pos_ == sizeof(header_)) {
-          pos_ = 0;
+          pos_ = 0; blankRows_ = 0;
           if (!openPage()) return false;
           row_ = 0; state_ = Repeat;
         }
@@ -69,7 +99,8 @@ class PwgRaster {
     return true;
   }
 
-  // One physical row per call, so HTTP queries can run between USB writes.
+  // One physical row per call; the caller decides how many rows to drain
+  // per loop() pass. Output is buffered, so a row rarely costs a USB write.
   bool drain() {
     if (error_) return false;
     if (state_ != Emit) return true;
@@ -92,14 +123,29 @@ class PwgRaster {
         }
         if (black) bits_[x / 8] |= 0x80 >> (x & 7);
       }
-      char command[32];
-      int n = snprintf(command, sizeof(command), "\033*b%uW", unsigned(count));
-      if (!write(reinterpret_cast<const uint8_t *>(command), size_t(n)) ||
-          !write(bits_, count)) return false;
+      // PCL zero-fills the rest of a short row, so trailing white bytes are
+      // dropped. Fully white rows are not sent at all: they are counted and
+      // skipped with one Raster Y Offset before the next non-white row.
+      size_t used = count;
+      while (used && !bits_[used - 1]) --used;
+      if (!used) ++blankRows_;
+      else {
+        char command[32];
+        if (blankRows_) {
+          int n = snprintf(command, sizeof(command), "\033*b%uY", unsigned(blankRows_));
+          if (!write(reinterpret_cast<const uint8_t *>(command), size_t(n))) return false;
+          blankRows_ = 0;
+        }
+        const size_t packed = packBits(bits_, used, packed_);
+        int n = snprintf(command, sizeof(command), "\033*b%uW", unsigned(packed));
+        if (!write(reinterpret_cast<const uint8_t *>(command), size_t(n)) ||
+            !write(packed_, packed)) return false;
+      }
     }
     ++row_;
     if (--repeat_) return true;
     if (row_ == height_) {
+      blankRows_ = 0; // trailing white rows never need to be printed
       if (!text("\033*rB\f")) return false;
       pageOpen_ = false; ++pages_; state_ = Header;
     } else state_ = Repeat;
@@ -111,12 +157,16 @@ class PwgRaster {
     if (!pages_ || state_ != Header || pos_) return fail("Truncated PWG document");
     // Close the PCL language and the PJL job explicitly.  Some LaserJet
     // firmware keeps the USB status LED blinking until it sees EOJ/UEL.
-    return text("\033E\033%-12345X@PJL EOJ NAME=\"IPP\"\r\n\033%-12345X");
+    return text("\033E\033%-12345X@PJL EOJ NAME=\"IPP\"\r\n\033%-12345X") && flushOut();
   }
   void abort() {
-    // A partial page may already have printed. Never resend failed USB bytes.
-    const char *end = "\033*rB\033E\033%-12345X@PJL EOJ NAME=\"IPP\"\r\n\033%-12345X";
-    if (started_) writer_(reinterpret_cast<const uint8_t *>(end), strlen(end));
+    // A partial page may already have printed. Never resend failed USB bytes:
+    // flushOut() drops its buffer before calling the writer. Buffered rows
+    // that were never attempted are sent first so the PCL stream stays whole.
+    if (started_) {
+      text("\033*rB\033E\033%-12345X@PJL EOJ NAME=\"IPP\"\r\n\033%-12345X");
+      flushOut();
+    }
     reset();
   }
 
@@ -124,6 +174,10 @@ class PwgRaster {
   enum State { Sync, Header, Repeat, Control, Value, Emit } state_;
   Writer writer_;
   uint8_t header_[1796], rowData_[4961], bits_[621];
+  uint8_t packed_[621 + 621 / 128 + 1]; // PackBits worst case for bits_
+  uint8_t out_[1024];                   // USB output buffer (16 packets of 64)
+  size_t outLen_ = 0;
+  uint32_t blankRows_ = 0;
   uint32_t dpi_ = 300, margin_ = 75; // 6.35 mm: dpi / 4
   uint32_t width_ = 0, height_ = 0, depth_ = 0, colorSpace_ = 0;
   uint32_t bytesPerLine_ = 0, row_, pages_;
@@ -133,7 +187,24 @@ class PwgRaster {
   uint8_t duplex_ = 0;
   const char *error_;
   bool fail(const char *s) { error_ = s; return false; }
-  bool write(const uint8_t *p, size_t n) { return writer_(p, n) || fail("USB write failed"); }
+  // Small PCL commands and row data are collected into out_ and sent in
+  // 1 KB blocks instead of one short USB transfer per command.
+  bool write(const uint8_t *p, size_t n) {
+    while (n) {
+      if (outLen_ == sizeof(out_) && !flushOut()) return false;
+      size_t take = sizeof(out_) - outLen_;
+      if (take > n) take = n;
+      memcpy(out_ + outLen_, p, take);
+      outLen_ += take; p += take; n -= take;
+    }
+    return true;
+  }
+  bool flushOut() {
+    if (!outLen_) return true;
+    const size_t n = outLen_;
+    outLen_ = 0;
+    return writer_(out_, n) || fail("USB write failed");
+  }
   bool text(const char *s) { return write(reinterpret_cast<const uint8_t *>(s), strlen(s)); }
   bool openPage() {
     width_ = be32(header_ + 372); height_ = be32(header_ + 376);
@@ -182,7 +253,7 @@ class PwgRaster {
     int n = snprintf(command, sizeof(command),
       "%s%s"
       "\033&a0L\033&u%uD\033*p0X\033*p%uY\033*t%uR\033*r%uS\033*r%uT"
-      "\033*r1A\033*b0M", jobPageSetup, duplexCommand,
+      "\033*r1A\033*b2M", jobPageSetup, duplexCommand,
       unsigned(dpi_), unsigned(margin_), unsigned(dpi_),
       unsigned(width_ - 2 * margin_), unsigned(height_ - 2 * margin_));
     pageOpen_ = true;
