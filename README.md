@@ -1,6 +1,6 @@
 # ESP32-S3-PrintServer
 
-**Version 1.2.2 (test)**
+**Version 1.2.3 (test)**
 
 [Русская версия](README_ru.md)
 
@@ -31,6 +31,10 @@ requires phone testing; no Mopria or IPP Everywhere certification is claimed.
 Current scope: **A4 portrait, 300/600 dpi (600 default), monochrome, simplex or HP P2015d duplex, one copy, one active job**,
 including multi-page documents. Supported PWG types are `black_1`,
 `sgray_1` and `sgray_8`, with ordered dithering for gray and 6.35 mm margins.
+
+### New in 1.2.3 — Wi-Fi client power saving
+
+Wi-Fi modem sleep is enabled with `WiFi.setSleep(true)` when the device enters station/client mode. The standalone configuration access point is not changed.
 
 ### New in 1.2.2 — OLED diagnostics (test)
 

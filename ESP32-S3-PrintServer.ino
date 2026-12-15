@@ -1724,6 +1724,10 @@ bool connectWiFi() {
   setLedState(LED_STATE_WIFI_CONNECTING);
   WiFi.disconnect(true); // сбрасываем любое предыдущее состояние (в т.ч. EAP), прежде чем настраивать заново
   WiFi.mode(WIFI_STA);
+  // В режиме клиента включаем энергосбережение Wi-Fi: это снижает
+  // энергопотребление и в этой конфигурации не мешает сетевой печати.
+  // Режим точки доступа настраивается отдельно и этой настройкой не затрагивается.
+  WiFi.setSleep(true);
   delay(100); // без паузы radio ещё не готово, macAddress() вернёт нули
   Serial.printf("[WiFi] MAC-адрес платы: %s\n", WiFi.macAddress().c_str());
 
