@@ -37,9 +37,9 @@ The ESP32 exposes a driverless IPP print endpoint with Bonjour (mDNS) discovery 
 1. Connect the USB printer to the print server and connect the Apple device to the same Wi-Fi/LAN.
 2. Open the print server web portal → **AirPrint / IPP** (`http://BOARD_IP/airprint`).
 3. Enable **AirPrint (URF / Bonjour)**. Leave the printer profile on **Auto**, or choose **HP CP2025 RGB** for tested color printing. Select duplex only if the physical printer supports it, then click **Save**.
-4. On iPhone/iPad, open a document or photo, choose **Share → Print → Printer**, then select the detected printer model. On macOS, use **System Settings → Printers & Scanners → Add Printer** and select AirPrint if offered. No HP-specific driver is required for the AirPrint path.
+4. On iPhone/iPad, open a document or photo, choose **Share → Print → Printer**, then select the detected printer model. On macOS, use **System Settings → Printers & Scanners → Add Printer** and select AirPrint if offered. No printer-specific driver is required for the AirPrint path.
 
-The endpoint is `ipp://BOARD_IP:631/ipp/print`. Supported formats are `image/urf` (when AirPrint is enabled) and `image/pwg-raster`. The client renders the document; the ESP32 converts raster rows to PCL 5. A4, 300/600 dpi, black-and-white and CP2025 RGB color are supported within the configured profile. No native PDF/JPEG interpreter, Apple certification, or universal printer compatibility is claimed.
+The endpoint is `ipp://BOARD_IP:631/ipp/print`. Supported formats are `image/urf` (when AirPrint is enabled) and `image/pwg-raster`. The client renders the document; the ESP32 converts raster rows to PCL 5. The connected printer must support the PCL 5 commands used by the selected profile; support is not limited to HP, but compatibility with other models is unverified. A4, 300/600 dpi, black-and-white and CP2025 RGB color are supported within the configured profile. No native PDF/JPEG interpreter, Apple certification, or universal printer compatibility is claimed.
 
 **Verification without an iPhone:** from the sketch directory, substitute the board IP:
 
@@ -100,26 +100,26 @@ cannot retract pages already sent or printed. A completed IPP job means the
 USB transfer succeeded, not that physical paper output was confirmed.
 The portal password does not protect port 631.
 
-## Windows printing — automatic or native HP driver
+## Windows printing — automatic IPP or manufacturer driver
 
-**Driverless IPP (recommended for simple setup)**
+**Driverless IPP (for compatible PCL 5 printers)**
 
 1. Connect the USB printer and the PC to the same trusted LAN.
 2. In Windows Settings → Printers & scanners → Add device, select the USB printer's detected model (e.g. HP Color LaserJet CP2025). The mDNS hostname of the bridge is unchanged.
 3. Windows may take some time to install **Microsoft IPP Class Driver**. The printer properties may show that driver as the model; this is normal. Color, A4 and 300/600 dpi come from IPP capabilities.
-4. Print the bundled [test.pdf](test.pdf). PWG Raster / URF are converted to PCL5; neither an OEM driver nor native PDF rendering on ESP32 is required.
+4. Print the bundled [test.pdf](test.pdf). The firmware converts PWG Raster / URF to PCL 5; no printer-specific driver is required for this mode. The printer must support the PCL 5 commands used by the selected profile (PCL 5e for monochrome or compatible PCL 5c color). This is not restricted to HP, but other models and emulations need individual testing. PCL XL-only, PostScript-only and host-based printers are not supported by this raster converter.
 
-**Native HP PostScript driver (optional, RAW port 9100)**
+**Manufacturer's printer driver (optional, RAW port 9100)**
 
-Windows may identify a Standard TCP/IP port as **Generic Network Card**, even though the bridge exposes the real USB IEEE 1284 model via SNMP. Choose the HP driver manually:
+Windows may identify a Standard TCP/IP port as **Generic Network Card**, even though the bridge exposes the real USB IEEE 1284 model via SNMP. Select the driver matching your printer manually:
 
 1. Add a printer manually using its TCP/IP address → TCP/IP Device; use the bridge IP.
 2. Select Standard TCP/IP Port, protocol **RAW**, port **9100**. Generic Network Card is acceptable.
-3. If the driver is available, choose **HP CP202X PS** (the exact display name can vary by driver package), or the matching HP model's driver. If needed, obtain/install the compatible signed driver from Windows Update or HP.
+3. Choose the **manufacturer and exact printer model** (or a compatible driver recommended by the manufacturer). If the driver is missing, install a compatible signed driver from Windows Update or the printer manufacturer's website. Select a printer language supported by the actual device.
 4. For an existing RAW queue, change the driver in Printer properties → Advanced → Driver. Verify that the port remains RAW 9100.
-5. The native driver generates printer-ready PCL/PostScript and the bridge forwards its bytes unchanged. Do **not** switch to the PS driver while retaining the IPP raster port unless that driver and port are known compatible. SNMP community is `public` (read-only); if Windows incorrectly reports offline, disable SNMP status monitoring in the port settings.
+5. The manufacturer's driver generates printer-ready data in the language supported by the printer, and the bridge forwards those bytes unchanged. Do **not** replace the Microsoft IPP Class Driver on an existing IPP queue with a conventional manufacturer driver; create a separate RAW 9100 queue instead. SNMP community is `public` (read-only); if Windows incorrectly reports offline, disable SNMP status monitoring in the port settings.
 
-Automatic OEM-driver selection is not guaranteed. The Microsoft IPP driver installation and PWG Raster printing were verified on C6; the native HP CP202X PS driver was selectable manually. Replacing the driver on an IPP queue with HP CP202X PS was tested and failed; use a separate RAW 9100 queue instead. Android Default Print Service and HP print plugin printing were verified; HP plugin printer-info retrieval still fails. The PPM port-count type has been corrected: a Windows TCP/IP capture on S3 1.3.6 confirmed successful discovery of RAW 9100, the actual IEEE 1284 Device ID and ready status. OEM auto-selection still did not occur; the driver can be selected manually. A future comparison with a real network printer may clarify driver matching.
+Automatic OEM-driver selection is not guaranteed. The Microsoft IPP driver installation and PWG Raster printing were verified on C6; the HP CP202X PS driver was selectable manually as a test example (successful printing through that standalone RAW queue has not been confirmed). Replacing the driver on an IPP queue with HP CP202X PS was tested and failed; use a separate RAW 9100 queue instead. Android Default Print Service and HP print plugin printing were verified; HP plugin printer-info retrieval still fails. The PPM port-count type has been corrected: a Windows TCP/IP capture on S3 1.3.6 confirmed successful discovery of RAW 9100, the actual IEEE 1284 Device ID and ready status. OEM auto-selection still did not occur; the driver can be selected manually. A future comparison with a real network printer may clarify driver matching.
 
 ### Test PDF and debug option
 
