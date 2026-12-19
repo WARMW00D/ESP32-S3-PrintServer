@@ -62,6 +62,16 @@ std::shared_ptr<Socket> send(const std::vector<uint8_t>&body,bool chunked=false,
 void run(Server &s,const std::shared_ptr<Socket>&p){for(unsigned i=0;i<30000&&p->open;++i){s.poll();++testMillis;}assert(!p->open);}
 uint16_t responseStatus(const Socket&p){std::string s(p.output.begin(),p.output.end());size_t pos=s.find("HTTP/1.1 200 OK");assert(pos!=s.npos);pos=s.find("\r\n\r\n",pos)+4;assert(pos+8<=s.size());return be16(p.output.data()+pos+2);}
 std::vector<uint8_t> printBody(){auto r=request(PrintJob);r.end();auto v=raster();r.bytes.insert(r.bytes.end(),v.begin(),v.end());return r.bytes;}
+std::vector<uint8_t> makeUrf(bool color, unsigned pages=1) {
+ std::vector<uint8_t> f={'U','N','I','R','A','S','T',0,0,0,0,(uint8_t)pages};
+ for(unsigned p=0;p<pages;p++){
+  std::vector<uint8_t> h(32);h[0]=color?24:8;h[1]=color?1:0;h[2]=1;h[3]=4;put32(h,12,2480);put32(h,16,3508);put32(h,20,300);
+  f.insert(f.end(),h.begin(),h.end());
+  for(unsigned y=0;y<3508;){unsigned r=std::min(256u,3508-y);f.push_back(r-1);for(unsigned x=0;x<2480;){unsigned n=std::min(128u,2480-x);f.push_back(n-1);f.push_back(255);if(color){f.push_back(0);f.push_back(0);}x+=n;}y+=r;}
+ }
+ return f;
+}
+
 int main(int argc,char **argv){
   PwgRaster d(writer);decode(raster(),d);assert(d.finish());assert(d.pages()==1);
   std::string pcl(printed.begin(),printed.end());assert(pcl.find("@PJL ENTER LANGUAGE=PCL")!=pcl.npos);assert(pcl.find("\033*r2330S")!=pcl.npos);
@@ -108,7 +118,7 @@ int main(int argc,char **argv){
   d.reset();auto truncated=raster();truncated.pop_back();for(uint8_t b:truncated){while(d.pending())assert(d.drain());assert(d.feed(b));}assert(!d.finish());
   d.reset();auto wrong=raster();put32(wrong,4+276,1200);bool rejected=false;for(uint8_t b:wrong){if(!d.feed(b)){rejected=true;break;}}assert(rejected);
   d.reset();auto badRun=raster();badRun[4+1796+1]=128;rejected=false;for(uint8_t b:badRun){if(!d.feed(b)){rejected=true;break;}}assert(rejected);
-  d.reset();usbOk=false;rejected=false;for(uint8_t b:raster()){if(!d.feed(b)){rejected=true;break;}}assert(rejected || !d.finish());assert(d.usbError());usbOk=true;
+  d.reset();usbOk=false;rejected=false;for(uint8_t b:raster()){while(d.pending() && !rejected)if(!d.drain())rejected=true;if(rejected||!d.feed(b)){rejected=true;break;}}while(d.pending()&&!rejected)if(!d.drain())rejected=true;assert(rejected || !d.finish());assert(d.usbError());usbOk=true;
   auto r=request(ValidateJob);r.integer("copies",2);r.end();RequestParser parser;int result=0;for(uint8_t b:r.bytes)result=parser.feed(b);assert(result==1&&parser.request().status==AttributesUnsupported);
   r=request(ValidateJob);r.text(0x44,"sides","two-sided-long-edge");r.end();parser.reset();for(uint8_t b:r.bytes)result=parser.feed(b);assert(result==1&&parser.request().status==Ok&&parser.request().sides=="two-sided-long-edge");
   r=request(ValidateJob);r.text(0x49,"document-format","application/pdf");r.end();parser.reset();for(uint8_t b:r.bytes)result=parser.feed(b);assert(result==1&&parser.request().status==FormatUnsupported);
@@ -116,7 +126,7 @@ int main(int argc,char **argv){
   r=request(ValidateJob);r.text(0x42,"job-name",std::string("x\3y",3));r.end();parser.reset();for(uint8_t b:r.bytes)result=parser.feed(b);assert(result==1&&parser.request().name.size()==3);
   Server server(writer,ready,flush,activity);server.begin();server.advertise("test");
   r=request(GetPrinterAttributes);r.end();auto socket=send(r.bytes);run(server,socket);assert(responseStatus(*socket)==Ok);
-  std::string attrs(socket->output.begin(),socket->output.end());assert(attrs.find("image/pwg-raster")!=attrs.npos);assert(attrs.find("image/urf")==attrs.npos);
+  std::string attrs(socket->output.begin(),socket->output.end());assert(attrs.find("image/pwg-raster")!=attrs.npos);assert(attrs.find("image/urf")!=attrs.npos);
   socket=send(printBody(),true,true);run(server,socket);assert(responseStatus(*socket)==Ok&&!server.busy()&&!active);
   // Queries and cancellation while a document is being received.
   auto body=printBody();socket=send(body);socket->input.resize(1024);for(int i=0;i<10;++i)server.poll();assert(server.busy());
@@ -140,5 +150,12 @@ int main(int argc,char **argv){
   // USB failure midway through a raster must not be reported as completed.
   usbOk=false;query=send(printBody());run(server,query);assert(responseStatus(*query)!=Ok&&!server.busy());usbOk=true;
   if(argc>1){std::ifstream f(argv[1],std::ios::binary);std::vector<uint8_t> external((std::istreambuf_iterator<char>(f)),{});assert(!external.empty());d.reset();decode(external,d);assert(d.finish());std::cout<<"External CUPS PWG fixture passed\n";}
-  std::cout<<"PWG decoder, IPP codec, HTTP framing and job lifecycle tests passed\n";
+  server.configure(true,true,false,"HP Color LaserJet CP2025 ESP32");
+  r=request(GetPrinterAttributes);r.end();query=send(r.bytes);run(server,query);assert(responseStatus(*query)==Ok);
+  attrs.assign(query->output.begin(),query->output.end()); assert(attrs.find("image/urf")!=attrs.npos && attrs.find("SRGB24")!=attrs.npos);
+  r=request(PrintJob);r.text(0x49,"document-format","image/urf");r.group(2);r.text(0x44,"print-color-mode","color");r.end();v=makeUrf(true);r.bytes.insert(r.bytes.end(),v.begin(),v.end());
+  printed.clear();query=send(r.bytes,true,true);run(server,query);assert(responseStatus(*query)==Ok&&!server.busy());
+  pcl.assign(printed.begin(),printed.end());assert(pcl.find(std::string("\x1b*v6W\0\3\0\10\10\10",11))!=pcl.npos);
+  server.configure(false,false,false,"HP LaserJet");r=request(ValidateJob);r.text(0x49,"document-format","image/urf");r.end();query=send(r.bytes);run(server,query);assert(responseStatus(*query)==FormatUnsupported);
+  std::cout<<"PWG decoder, URF RGB, IPP codec, HTTP framing and job lifecycle tests passed\n";
 }
