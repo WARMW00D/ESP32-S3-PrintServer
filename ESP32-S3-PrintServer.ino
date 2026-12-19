@@ -169,6 +169,7 @@ void mobileActivity(bool active);
 // large raw HTML/JavaScript strings below.
 void handleUpnpDescription();
 void checkPrinterStatusPeriodic();
+void handleManualPjlStatus();
 void servePrintClients();
 mobileprint::Server mobileIpp(mobileWrite, mobileReady, mobileFlush, mobileActivity);
 
@@ -214,6 +215,7 @@ volatile uint8_t printerAddress = 0;
 bool printerHasIssue = false;       // выставляется по результату PJL-опроса статуса (включая "статус не определён")
 bool printerIsBusyPrinting = false; // принтер сейчас физически печатает (по PJL DISPLAY)
 uint32_t lastKnownWriteErrors = 0;  // базовая линия для usb.vendorWriteStats().errors — см. sendToPrinter()
+int usbPortStatus = -1; // GET_PORT_STATUS, -1 if unavailable
 String lastPrinterStatusRaw = "";   // сырой текст последнего ответа @PJL INFO STATUS
 long lastLoggedPjlCode = -999;      // сентинел "ещё не логировали" — гарантирует лог первого опроса после подключения
 int pjlIdProbesLeft = 0;            // попытки @PJL INFO ID, если USB Product string пуст (напр. HP CP2025)
@@ -945,7 +947,9 @@ void handleAirPrintSettings() {
     page += strcmp(v,"auto")==0 ? "Auto / Авто" : strcmp(v,"off")==0 ? "Off / Нет" : "On / Есть";
     page += "</option>";
   }
-  page += "</select></label><button>Save / Сохранить</button></form></html>";
+  page += "</select></label><button>Save / Сохранить</button></form>"
+    "<h2>Printer diagnostics / Диагностика</h2><p>USB status is polled automatically. PJL can wake the printer.</p>"
+    "<form action='/printer-pjl' method='POST'><button>PJL status / Опросить PJL</button></form></html>";
   configServer.send(200, "text/html; charset=utf-8", page);
 }
 
@@ -977,6 +981,7 @@ void handleApiStatus() {
   j += "\"manufacturer\":\"" + jsonEscape(printerManufacturer) + "\",";
   j += "\"product\":\"" + jsonEscape(printerProduct) + "\",";
   j += "\"serial\":\"" + jsonEscape(printerSerial) + "\",";
+  j += "\"portStatus\":" + String(usbPortStatus) + ",";
   j += "\"pjlRaw\":\"" + jsonEscape(lastPrinterStatusRaw) + "\"";
   j += "},";
   j += "\"usb\":{";
@@ -1201,6 +1206,7 @@ void ensurePortalRunning() {
   configServer.on("/api/status", HTTP_GET, handleApiStatus);
   configServer.on("/airprint", HTTP_GET, handleAirPrintSettings);
   configServer.on("/airprint", HTTP_POST, handleAirPrintSave);
+  configServer.on("/printer-pjl", HTTP_POST, handleManualPjlStatus);
   configServer.on("/api/oled-test", HTTP_POST, handleOledTest);
   configServer.on(UPNP_DESCRIPTION_PATH, HTTP_GET, handleUpnpDescription);
   configServer.onNotFound(handleConfigNotFound);
@@ -1432,6 +1438,7 @@ void onUsbDeviceConnected(const EspUsbHostDeviceInfo &device) {
     printerReady = true;
     printerHasIssue = false; // сбрасываем — реальный статус узнаем при первом опросе
     lastPrinterStatusRaw = "";
+    usbPortStatus = -1;
     lastLoggedPjlCode = -999; // чтобы первый же опрос после подключения точно попал в лог
 
     // Настоящие строковые дескрипторы USB — те же самые, что видно в
@@ -1495,6 +1502,8 @@ void onUsbDeviceDisconnected(const EspUsbHostDeviceInfo &device) {
     usb.vendorWriteQueueEnd(printerAddress);
     printerReady = false;
     printerAddress = 0;
+    usbPortStatus = -1;
+    lastPrinterStatusRaw = "";
     printerHasIssue = false;
     printerIsBusyPrinting = false;
     printerManufacturer = "";
@@ -1611,7 +1620,7 @@ bool printerCanAcceptJob() {
 // Решение "можно ли принять новое задание" опирается ИСКЛЮЧИТЕЛЬНО на
 // числовой CODE: 0/10001 — готов, 10003/10023 — рабочие состояния
 // (см. pjlStatusIsReady; 10001 = "готов" на части HP, напр. CP2025).
-const uint32_t PRINTER_STATUS_INTERVAL_MS = 2000; // опрашивать примерно раз в 2 секунды
+const uint32_t PRINTER_STATUS_INTERVAL_MS = 5000; // тихий запрос USB EP0 раз в 5 секунд
 uint32_t lastPrinterStatusCheckMs = 0;
 
 // Часть принтеров (напр. HP CP2025) не имеет USB Product string
@@ -1710,64 +1719,51 @@ bool statusTextIndicatesBusy(const String &status) {
 // итерации без опасений. В лог пишет только при смене CODE — иначе при
 // опросе раз в 2 секунды Serial захлёбывался бы повторами одного и
 // того же значения.
+// USB Printer Class 1.1 GET_PORT_STATUS: interface recipient, EP0 IN.
+// No bulk OUT/PJL data is sent, so a status query is not a print job.
+// Bit 3: NOT ERROR, bit 4: SELECTED, bit 5: PAPER EMPTY.
 void checkPrinterStatusPeriodic() {
   if (!printerReady || mobileIpp.busy()) return;
-
-  // Модель по @PJL INFO ID — только если USB Product string нет (напр. у
-  // HP CP2025) и остались попытки.
-  if (printerProduct.length() == 0 && pjlIdProbesLeft > 0 &&
-      usb.vendorInEndpoint(printerAddress) != 0) {
-    pjlIdProbesLeft--;
-    if (queryPrinterModelViaPjl()) {
-      Serial.printf("[PJL] Модель по @PJL INFO ID: \"%s\"\n", printerProduct.c_str());
-    }
-    return;
-  }
-
   if (millis() - lastPrinterStatusCheckMs < PRINTER_STATUS_INTERVAL_MS) return;
   lastPrinterStatusCheckMs = millis();
-
-  String status;
-  bool ok = queryPrinterStatus(status);
-
-  if (!ok) {
-    // -2 — отдельный "код" для "нет ответа", отличный от -1 (CODE не
-    // нашёлся в реально полученном тексте) и от любого настоящего CODE.
-    if (lastLoggedPjlCode != -2) {
-      Serial.println("[PJL] Нет ответа на @PJL INFO STATUS — статус не определён.");
-      lastLoggedPjlCode = -2;
-    }
-    if (!printerHasIssue) {
-      printerHasIssue = true;
-      recomputeIdleLedState();
-    }
-    return;
+  uint8_t raw = 0;
+  size_t got = 0;
+  const uint8_t addr = printerAddress;
+  const bool ok = usb.vendorControlTransfer(0xA1, 0x01, 0, PRINTER_INTERFACE_NUMBER,
+                                            &raw, 1, &got, addr, 500) && got == 1;
+  if (!printerReady || printerAddress != addr) return;
+  const int state = ok ? raw : -1;
+  if (state != usbPortStatus || lastPrinterStatusRaw.length() == 0) {
+    usbPortStatus = state;
+    if (ok) {
+      char msg[100];
+      snprintf(msg, sizeof(msg), "USB GET_PORT_STATUS=0x%02X | selected=%u | no_error=%u | paper_empty=%u",
+               unsigned(raw), unsigned(!!(raw & 0x10)), unsigned(!!(raw & 0x08)), unsigned(!!(raw & 0x20)));
+      lastPrinterStatusRaw = msg;
+    } else lastPrinterStatusRaw = "USB GET_PORT_STATUS unavailable (attached; status unknown)";
+    Serial.println(lastPrinterStatusRaw);
   }
+  // An unsupported control request is not a printer fault. Printing remains
+  // available for devices which cannot report status over the class request.
+  const bool issue = ok && ((raw & 0x38) != 0x18);
+  bool changed = issue != printerHasIssue || printerIsBusyPrinting;
+  printerHasIssue = issue;
+  printerIsBusyPrinting = false; // physical printing activity is not in this status byte
+  if (changed) recomputeIdleLedState();
+}
 
-  lastPrinterStatusRaw = status;
-  long code = extractPjlStatusCode(status);
-  if (code == -1) {
-    // Не STATUS-ответ — остаток чужого запроса (например, хвост @PJL INFO
-    // ID). Молча пропускаем: статус не меняем и проблему не рисуем.
-    return;
+// Optional, explicit PJL request; never run it periodically.
+void handleManualPjlStatus() {
+  if (!requirePortalAuth()) return;
+  if (!printerReady || mobileIpp.busy() || printerIsBusyPrinting) {
+    configServer.send(409, "text/plain", "Printer unavailable or print job active"); return;
   }
-  bool issue = !pjlStatusIsReady(code); // 10003/10023 — рабочие состояния, не ошибки
-  bool busy = code == 10003 || code == 10023 || statusTextIndicatesBusy(status);
-
-  if (code != lastLoggedPjlCode) {
-    Serial.printf("[PJL] CODE=%ld -> %s%s | Сырой ответ (%u байт): %s\n",
-                  code, issue ? "ЕСТЬ ПРОБЛЕМА" : "в норме",
-                  busy ? " (печатает)" : "", status.length(), status.c_str());
-    lastLoggedPjlCode = code;
+  if (printerProduct.length() == 0) queryPrinterModelViaPjl();
+  String response;
+  if (!queryPrinterStatus(response)) {
+    configServer.send(503, "text/plain", "PJL response unavailable"); return;
   }
-
-  bool busyChanged = printerIsBusyPrinting != busy;
-  printerIsBusyPrinting = busy;
-
-  if (issue != printerHasIssue || busyChanged) {
-    printerHasIssue = issue;
-    recomputeIdleLedState();
-  }
+  configServer.send(200, "text/plain; charset=utf-8", response);
 }
 
 // ==================== WiFi (штатное подключение) ====================
@@ -2215,7 +2211,7 @@ void loop() {
   configServer.handleClient(); // портал теперь работает постоянно, не только в AP-режиме
   loopSsdp();                  // SSDP: отвечает на M-SEARCH, периодически шлёт ssdp:alive
 
-  checkPrinterStatusPeriodic(); // раз в PRINTER_STATUS_INTERVAL_MS опрашивает @PJL INFO STATUS
+  checkPrinterStatusPeriodic(); // USB class GET_PORT_STATUS, не PJL
 
   refreshMobilePrintProfile();
   mobileIpp.poll();
