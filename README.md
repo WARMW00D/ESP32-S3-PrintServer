@@ -3,7 +3,7 @@
 > **Quiet diagnostics:** USB GET_PORT_STATUS instead of background PJL. Manual PJL available in AirPrint/IPP settings. [Test instructions](AIRPRINT_TEST.md).
 
 
-> **AirPrint / IPP**: URF and PWG Raster, CP2025 RGB/mono, PCL Mode 2/3, IEEE1284 identity and USB GET_PORT_STATUS. S3 1.3.2 was physically tested with CP2025; the shared later implementation was tested on C6 including Windows IPP. Exact 1.3.6 hardware/build and Apple client verification pending. [Test instructions](AIRPRINT_TEST.md).
+> **AirPrint / IPP**: URF and PWG Raster, CP2025 RGB/mono, PCL Mode 2/3, IEEE1284 identity and USB GET_PORT_STATUS. S3 1.3.2 was physically tested with CP2025; the shared later implementation was tested on C6 including Windows IPP. S3 1.3.6 USB identity and Windows TCP/IP discovery were verified in a live capture; full release regression testing and Apple client verification remain pending. [Test instructions](AIRPRINT_TEST.md).
 
 **Version 1.3.6**
 
@@ -93,7 +93,7 @@ Windows may identify a Standard TCP/IP port as **Generic Network Card**, even th
 4. For an existing RAW queue, change the driver in Printer properties → Advanced → Driver. Verify that the port remains RAW 9100.
 5. The native driver generates printer-ready PCL/PostScript and the bridge forwards its bytes unchanged. Do **not** switch to the PS driver while retaining the IPP raster port unless that driver and port are known compatible. SNMP community is `public` (read-only); if Windows incorrectly reports offline, disable SNMP status monitoring in the port settings.
 
-Automatic OEM-driver selection is not guaranteed. The Microsoft IPP driver installation and PWG Raster printing were verified on C6; the native HP CP202X PS driver was selectable manually. Replacing the driver on an IPP queue with HP CP202X PS was tested and failed; use a separate RAW 9100 queue instead. Android Default Print Service and HP print plugin printing were verified; HP plugin printer-info retrieval still fails. The current test fixes the PPM port-count ASN.1 type; driver auto-selection needs retesting.
+Automatic OEM-driver selection is not guaranteed. The Microsoft IPP driver installation and PWG Raster printing were verified on C6; the native HP CP202X PS driver was selectable manually. Replacing the driver on an IPP queue with HP CP202X PS was tested and failed; use a separate RAW 9100 queue instead. Android Default Print Service and HP print plugin printing were verified; HP plugin printer-info retrieval still fails. The PPM port-count type has been corrected: a Windows TCP/IP capture on S3 1.3.6 confirmed successful discovery of RAW 9100, the actual IEEE 1284 Device ID and ready status. OEM auto-selection still did not occur; the driver can be selected manually. A future comparison with a real network printer may clarify driver matching.
 
 ### Test PDF and debug option
 
