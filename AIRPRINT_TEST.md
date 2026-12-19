@@ -27,3 +27,7 @@ Omit --color for mono. Defaults to chunked HTTP; add --content-length for fixed 
 C6: Arduino ESP32 core 3.3.10/3.3.12 as applicable, ESP32C6 Dev Module, 4 MB flash, No OTA (2 MB APP). Check build size and free heap on dashboard, test RAW/LPR, Android PWG, mono/color URF at 300 and 600 dpi. S3: previous board options and USB host compatible Arduino core. No verified firmware binary for either new version.
 
 Scope: A4 portrait, 300/600 dpi, W8/SRGB24, one copy, one job, supported printer duplex only. Gzip and PDF/JPEG direct input not implemented; no Apple certification. Use trusted LAN.
+
+## Quiet USB status / Тихая проверка состояния
+
+Default polling is now the USB Printer Class EP0 `GET_PORT_STATUS` request every 5 s, not PJL bulk data. A normal ready reply is `0x18` (selected + no error); `0x38` indicates paper empty. A missing reply means status unknown, but an attached printer can still accept data; no automatic PJL fallback, including model query. This standard reports only coarse status, not true physical printing/toner. Devices may return a benign status even when they cannot detect these bits. From AirPrint/IPP settings, the button **PJL status / Опросить PJL** sends a one-time bulk request, which may wake the printer. For unknown models use the manual CP2025 RGB profile. Test by leaving the device idle and observing the printer LED/display, then remove paper and check the dashboard (some printers do not report paper empty until a job). Try one URF job again. USB status path has not been tested on hardware; C6 port is source-only.
