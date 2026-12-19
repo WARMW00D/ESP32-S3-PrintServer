@@ -24,9 +24,10 @@
       "commit": "3b8364267c3ee6e16bad91bc2101aefbd5b5915f"
     }
   },
-  "scope": "Experimental URF RGB/gray, PWG PCL 5, mDNS/PJL fixes, PC PDF-to-URF tool; no BLE; quiet USB GET_PORT_STATUS + manual PJL; adaptive PCL Mode 2/3 color raster and IPP byte counters; IEEE 1284 / SNMP and buffered IPP; model DNS-SD instance and extended SNMP discovery",
+  "scope": "IPP/AirPrint URF and PWG -> PCL 5 mono/RGB; adaptive Mode 2/3; USB GET_PORT_STATUS; IEEE1284 and read-only SNMP; device DNS-SD name; quiet default log; source release",
   "hardware_tested": false,
-  "version": "1.3.5",
+  "version": "1.3.6",
   "build_verified": false,
-  "verification": "1.3.5 source and host tests; Arduino and target Windows testing pending."
+  "verification": "WARMW00D tested S3 1.3.2 CP2025 URF/PDF and quiet status; shared C6 implementation validated on CP2025 including Windows IPP. Exact S3 release build and device validation pending; host tests passed. Android default service and HP plugin printing confirmed; HP plugin information query and replacing IPP driver with HP PS failed. PPM port-count ASN.1 fix pending target validation.",
+  "maintenance": "test-branch-source"
 }

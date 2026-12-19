@@ -133,7 +133,8 @@ inline Bytes respond(const uint8_t* data,size_t n,const Info& info,Trace trace=n
   add({1,3,6,1,2,1,43,5,1,1,17,1},str(info.serial));
   ppm({1,1,0},str("en"));ppm({1,2,0},integer(1,0x42));ppm({1,3,0},integer(1,0x42));
   ppm({2,1,1,2,1},str(info.model));ppm({2,1,1,3,1},str(info.id));
-  ppm({2,1,1,4,1},integer(1));ppm({2,1,1,5,1},integer(1));ppm({2,1,1,6,1},integer(1));
+  // ppmPrinterNumberOfPorts is Gauge32 (application tag 0x42), not INTEGER.
+  ppm({2,1,1,4,1},integer(1,0x42));ppm({2,1,1,5,1},integer(1));ppm({2,1,1,6,1},integer(1));
   ppm({2,1,1,7,1},str("public"));ppm({2,1,1,8,1},integer(1));
   ppm({3,1,1,2,1,1},integer(1));ppm({3,1,1,3,1,1},str("RAW"));
   ppm({3,1,1,4,1,1},str(""));ppm({3,1,1,5,1,1},integer(11));

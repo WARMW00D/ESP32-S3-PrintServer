@@ -68,6 +68,10 @@
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include <ESPmDNS.h>
+// Optional verbose network/USB profiling. 0 = normal production log; 1 = debug.
+#ifndef PRINTSERVER_DEBUG
+#define PRINTSERVER_DEBUG 0
+#endif
 #include "MobilePrint.h"
 #include "PrinterDiscovery.h"
 #include <Preferences.h>
@@ -940,16 +944,16 @@ void pollPrinterDiscovery() {
   int got=discoveryUdp.read(packet,n);
   if(got!=n) return;
   String actualModel=discoveredPrinterModel();
-  Serial.printf("[SNMP] RX %d bytes from %s\n",got,discoveryUdp.remoteIP().toString().c_str());
+  if(PRINTSERVER_DEBUG) Serial.printf("[SNMP] RX %d bytes from %s\n",got,discoveryUdp.remoteIP().toString().c_str());
   auto reply=printerdiscovery::respond(packet,size_t(got),{
     actualModel.c_str(), printerSerial.c_str(), printerDeviceId.c_str(),
     printerReady, mobileIpp.busy(), usbPortStatus, uint32_t(millis()/10)
-  },snmpDiscoveryTrace);
+  },PRINTSERVER_DEBUG ? snmpDiscoveryTrace : nullptr);
   if(!reply.empty()) {
     discoveryUdp.beginPacket(discoveryUdp.remoteIP(),discoveryUdp.remotePort());
     discoveryUdp.write(reply.data(),reply.size());
-    int ok=discoveryUdp.endPacket(); Serial.printf("[SNMP] TX %u bytes (%d)\n",unsigned(reply.size()),ok);
-  } else Serial.println("[SNMP] No reply: unsupported or malformed request");
+    int ok=discoveryUdp.endPacket(); if(PRINTSERVER_DEBUG || !ok) Serial.printf("[SNMP] TX %u bytes (%d)\n",unsigned(reply.size()),ok);
+  } else if(PRINTSERVER_DEBUG) Serial.println("[SNMP] No reply: unsupported or malformed request");
 }
 
 void refreshMobilePrintProfile() {
@@ -1215,6 +1219,10 @@ void handleSetLanguage() {
 }
 
 void handleConfigNotFound() {
+  if (configServer.uri().startsWith("/StableWSDiscoveryEndpoint/")) {
+    configServer.send(404, "text/plain", "WSD not supported");
+    return;
+  }
   handleConfigRoot();
 }
 
@@ -1375,7 +1383,7 @@ void sendSsdpNotifyAlive() {
     ssdpUdp.endPacket();
   }
 
-  Serial.println("[SSDP] Отправлен NOTIFY ssdp:alive.");
+  if(PRINTSERVER_DEBUG) Serial.println("[SSDP] Отправлен NOTIFY ssdp:alive.");
 }
 
 void setupSsdp() {
@@ -1430,7 +1438,7 @@ void loopSsdp() {
                     st.indexOf("device:Basic") >= 0 || st == myUuidSt;
   if (!interested) return;
 
-  Serial.printf("[SSDP] M-SEARCH от %s:%u, ST=\"%s\" -> отвечаю\n",
+  if(PRINTSERVER_DEBUG) Serial.printf("[SSDP] M-SEARCH от %s:%u, ST=\"%s\" -> отвечаю\n",
                 remoteIp.toString().c_str(), remotePort, st.c_str());
 
   String location = "http://" + WiFi.localIP().toString() + String(UPNP_DESCRIPTION_PATH);

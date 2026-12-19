@@ -116,6 +116,34 @@ int main(int argc,char **argv){
       Bytes message=integer(ver);append(message,str("public"));append(message,tlv(op,pdu));return tlv(0x30,message);
     };
     Info info={"CP2025","123",text,true,false,0x18};
+    // Replay the Windows TCP/IP port monitor's PPM discovery queries.
+    // Parse the entire response; a wrong ASN.1 tag caused Windows to stop
+    // after ppmPrinterNumberOfPorts without requesting the IEEE1284 ID.
+    auto check=[&](uint8_t op,const Oid& requested,const Oid& expected,uint8_t valueTag,const Bytes& expectedValue) {
+      auto q=query(op,requested,0);auto reply=respond(q.data(),q.size(),info);
+      View root{reply.data(),reply.size()},msg{},ver{},community{},pdu{},req{},err{},idx{},list{},vb{},oidValue{},value{};
+      assert(root.get(0x30,msg)&&!root.n&&msg.get(2,ver)&&msg.get(4,community)&&msg.get(0xA2,pdu)&&!msg.n);
+      assert(pdu.get(2,req)&&req.n==1&&req.p[0]==42&&pdu.get(2,err)&&err.n==1&&err.p[0]==0&&pdu.get(2,idx)&&idx.n==1&&idx.p[0]==0);
+      assert(pdu.get(0x30,list)&&!pdu.n&&list.get(0x30,vb)&&!list.n&&vb.get(6,oidValue));
+      Oid actual;assert(parseOid(oidValue,actual)&&actual==expected);
+      assert(vb.get(valueTag,value)&&!vb.n&&Bytes(value.p,value.p+value.n)==expectedValue);
+    };
+    const Oid ppmRoot={1,3,6,1,4,1,2699,1,2};
+    const Oid lang={1,3,6,1,4,1,2699,1,2,1,1,1,0};
+    const Oid printers={1,3,6,1,4,1,2699,1,2,1,1,2,0};
+    const Oid name={1,3,6,1,4,1,2699,1,2,1,2,1,1,2,1};
+    const Oid ports={1,3,6,1,4,1,2699,1,2,1,2,1,1,4,1};
+    const Oid preferred={1,3,6,1,4,1,2699,1,2,1,2,1,1,5,1};
+    const Oid protocol={1,3,6,1,4,1,2699,1,2,1,3,1,1,5,1,1};
+    const Oid target={1,3,6,1,4,1,2699,1,2,1,3,1,1,6,1,1};
+    check(0xA1,ppmRoot,lang,4,{'e','n'});
+    check(0xA0,printers,printers,0x42,{1});
+    check(0xA0,name,name,4,{'C','P','2','0','2','5'});
+    check(0xA0,ports,ports,0x42,{1});
+    check(0xA0,key,key,4,Bytes(text,text+strlen(text)));
+    check(0xA0,preferred,preferred,2,{1});
+    check(0xA0,protocol,protocol,2,{11});
+    check(0xA0,target,target,2,{0x23,0x8c});
     for(uint8_t ver : {0,1}) {
       auto q=query(0xA0,key,ver);auto reply=respond(q.data(),q.size(),info);
       assert(std::search(reply.begin(),reply.end(),text,text+strlen(text))!=reply.end());

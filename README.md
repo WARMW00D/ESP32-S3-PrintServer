@@ -3,9 +3,9 @@
 > **Quiet diagnostics:** USB GET_PORT_STATUS instead of background PJL. Manual PJL available in AirPrint/IPP settings. [Test instructions](AIRPRINT_TEST.md).
 
 
-> **Experimental AirPrint 1.3.2**: see [AIRPRINT_TEST.md](AIRPRINT_TEST.md). URF in mono and RGB, CP2025 color profile, no BLE. S3 1.3.0 passed physical CP2025 RGB/mono URF at 600 dpi, Bonjour and chunked HTTP. 1.3.2 fixes mDNS/PJL and adds PDF client; new firmware and Apple-client verification pending.
+> **AirPrint / IPP**: URF and PWG Raster, CP2025 RGB/mono, PCL Mode 2/3, IEEE1284 identity and USB GET_PORT_STATUS. S3 1.3.2 was physically tested with CP2025; the shared later implementation was tested on C6 including Windows IPP. Exact 1.3.6 hardware/build and Apple client verification pending. [Test instructions](AIRPRINT_TEST.md).
 
-**Version 1.3.2 (test)**
+**Version 1.3.6**
 
 [Русская версия](README_ru.md)
 
@@ -26,16 +26,16 @@ work with any printer exposing a standard bidirectional USB Printer Class
 
 ![Portal](Portal.png)
 
-## Experimental Android printing (IPP)
+## Android printing (IPP)
 
 The new endpoint `ipp://BOARD_IP:631/ipp/print` accepts **PWG Raster** and
-converts scanlines into PCL 5 for **HP LaserJet P2015**. It advertises
-`_ipp._tcp` via mDNS. Android Default Print Service / Mopria compatibility
-requires phone testing; no Mopria or IPP Everywhere certification is claimed.
+converts scanlines into PCL 5 for **HP LaserJet P2015 and Color LaserJet CP2025**. It advertises
+`_ipp._tcp` via mDNS. Printing via Android Default Print Service and HP Print Service Plugin
+has been verified; no Mopria or IPP Everywhere certification is claimed.
 
-Current scope: **A4 portrait, 300/600 dpi (600 default), monochrome, simplex or HP P2015d duplex, one copy, one active job**,
+Current scope: **A4 portrait, 300/600 dpi (600 default), monochrome or CP2025 RGB, simplex or HP P2015d duplex, one copy, one active job**,
 including multi-page documents. Supported PWG types are `black_1`,
-`sgray_1` and `sgray_8`, with ordered dithering for gray and 6.35 mm margins.
+`sgray_1`, `sgray_8` and `srgb_8` (color profile), with ordered dithering for gray and 6.35 mm margins.
 
 ### New in 1.2.3 — Wi-Fi client power saving
 
@@ -60,19 +60,46 @@ without recompression. The new compression code has not yet been validated
 on physical hardware.
 
 Connect the phone to the same Wi-Fi network or the ESP32 access point,
-enable Android Default Print Service or Mopria, and select **HP P2015 ESP32**.
+enable Android Default Print Service or Mopria, and select the detected USB printer model.
 Add the board's IP manually if discovery fails. Start with
-`tests/test-page.pdf`; see [LOCAL_TEST_en.md](LOCAL_TEST_en.md).
+[test.pdf](test.pdf); see [LOCAL_TEST_en.md](LOCAL_TEST_en.md).
 
 IPP owns USB while a job is active, preventing RAW/LPR/PJL interleaving.
 IPP status/cancel sockets are serviced between bounded raster-processing batches. Existing RAW/LPR
 handlers still block the main loop during their jobs; buffered USB
 writes and the final flush can wait for the printer.
 
-**AirPrint is experimental; Bluetooth and native PDF/JPEG are not implemented.** The Android print service must rasterize PDFs. Cancellation
+**AirPrint is supported (not Apple-certified); Bluetooth and native PDF/JPEG are not implemented.** The Android print service must rasterize PDFs. Cancellation
 cannot retract pages already sent or printed. A completed IPP job means the
 USB transfer succeeded, not that physical paper output was confirmed.
 The portal password does not protect port 631.
+
+## Windows printing — automatic or native HP driver
+
+**Driverless IPP (recommended for simple setup)**
+
+1. Connect the USB printer and the PC to the same trusted LAN.
+2. In Windows Settings → Printers & scanners → Add device, select the USB printer's detected model (e.g. HP Color LaserJet CP2025). The mDNS hostname of the bridge is unchanged.
+3. Windows may take some time to install **Microsoft IPP Class Driver**. The printer properties may show that driver as the model; this is normal. Color, A4 and 300/600 dpi come from IPP capabilities.
+4. Print the bundled [test.pdf](test.pdf). PWG Raster / URF are converted to PCL5; neither an OEM driver nor native PDF rendering on ESP32 is required.
+
+**Native HP PostScript driver (optional, RAW port 9100)**
+
+Windows may identify a Standard TCP/IP port as **Generic Network Card**, even though the bridge exposes the real USB IEEE 1284 model via SNMP. Choose the HP driver manually:
+
+1. Add a printer manually using its TCP/IP address → TCP/IP Device; use the bridge IP.
+2. Select Standard TCP/IP Port, protocol **RAW**, port **9100**. Generic Network Card is acceptable.
+3. If the driver is available, choose **HP CP202X PS** (the exact display name can vary by driver package), or the matching HP model's driver. If needed, obtain/install the compatible signed driver from Windows Update or HP.
+4. For an existing RAW queue, change the driver in Printer properties → Advanced → Driver. Verify that the port remains RAW 9100.
+5. The native driver generates printer-ready PCL/PostScript and the bridge forwards its bytes unchanged. Do **not** switch to the PS driver while retaining the IPP raster port unless that driver and port are known compatible. SNMP community is `public` (read-only); if Windows incorrectly reports offline, disable SNMP status monitoring in the port settings.
+
+Automatic OEM-driver selection is not guaranteed. The Microsoft IPP driver installation and PWG Raster printing were verified on C6; the native HP CP202X PS driver was selectable manually. Replacing the driver on an IPP queue with HP CP202X PS was tested and failed; use a separate RAW 9100 queue instead. Android Default Print Service and HP print plugin printing were verified; HP plugin printer-info retrieval still fails. The current test fixes the PPM port-count ASN.1 type; driver auto-selection needs retesting.
+
+### Test PDF and debug option
+
+[Test PDF (English)](test.pdf) is a one-page A4 color calibration sheet. Photograph: **Vultilion**, [source](https://www.flickr.com/photos/vultilion/6056698931/), [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/), cropped. The image is also distributed as `flower.jpg` in scikit-learn's sample dataset.
+
+`PRINTSERVER_DEBUG` defaults to `0` in the sketch. Set it to `1` for verbose IPP status requests, SNMP OID traces, SSDP traffic and detailed timing/profile output. Startup, errors and job summaries remain visible by default. See [AIRPRINT_TEST.md](AIRPRINT_TEST.md).
 
 ## Features
 

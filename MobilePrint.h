@@ -4,6 +4,9 @@
 #include <ESPmDNS.h>
 #include <mdns.h>
 #include "IppCodec.h"
+#ifndef PRINTSERVER_DEBUG
+#define PRINTSERVER_DEBUG 0
+#endif
 
 namespace mobileprint {
 class Server {
@@ -138,6 +141,7 @@ class Server {
     s.client.write(response.bytes.data(), response.bytes.size()); close(s);
   }
   void status(Slot &s, uint16_t code, const char *message = nullptr) {
+    if(code>=0x0400) Serial.printf("[IPP] Error 0x%04x, operation=0x%04x: %s\n",unsigned(code),unsigned(s.request.operation),message?message:"");
     Response r(s.request, code);
     if (message) r.text(0x41, "status-message", message);
     respond(s, r);
@@ -172,7 +176,7 @@ class Server {
     r.text(0x44, "uri-authentication-supported", "none");
     r.text(0x44, "uri-security-supported", "none");
     r.text(0x42, "printer-name", model_.c_str());
-    r.text(0x41, "printer-info", std::string("USB via ") + host_.c_str());
+    r.text(0x41, "printer-info", model_.c_str());
     r.text(0x41, "printer-make-and-model", model_.c_str());
     if (!deviceId_.empty()) {
       // The USB command set applies to RAW, not to this IPP endpoint.
@@ -254,7 +258,7 @@ class Server {
   }
   void dispatch(Slot &s) {
     const Request &q = s.request;
-    Serial.printf("[IPP] operation=0x%04x request=%u format=%s status=0x%04x\n",
+    if(PRINTSERVER_DEBUG || q.status) Serial.printf("[IPP] operation=0x%04x request=%u format=%s status=0x%04x\n",
                   unsigned(q.operation), unsigned(q.id), q.format.c_str(), unsigned(q.status));
     const uint16_t validation = validate(q);
     if (validation) { status(s, validation, "Unsupported format or printer settings; use advertised A4 capabilities"); return; }
@@ -425,7 +429,7 @@ class Server {
                   (unsigned long long)raster_.inputBytes(), (unsigned long long)raster_.pclBytes(),
                   unsigned(raster_.mode2Rows()), unsigned(raster_.mode3Rows()),
                   (unsigned long)(millis() - activeSince_));
-    Serial.printf("[IPP] Buffered socket reads=%u, read=%llu ms; raster drain (incl. USB)=%llu ms\n", unsigned(rxReads_), (unsigned long long)(rxUs_/1000), (unsigned long long)(drainUs_/1000));
+    if(PRINTSERVER_DEBUG) Serial.printf("[IPP] Buffered socket reads=%u, read=%llu ms; raster drain (incl. USB)=%llu ms\n", unsigned(rxReads_), (unsigned long long)(rxUs_/1000), (unsigned long long)(drainUs_/1000));
     Response r(s.request); appendJob(r, *j); releaseActive(); respond(s, r);
   }
   void service(Slot &s) {
