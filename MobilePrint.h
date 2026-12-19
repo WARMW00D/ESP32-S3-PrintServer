@@ -2,6 +2,7 @@
 // Experimental Android IPP endpoint. This is not an AirPrint/Mopria certification.
 #include <WiFi.h>
 #include <ESPmDNS.h>
+#include <mdns.h>
 #include "IppCodec.h"
 
 namespace mobileprint {
@@ -16,19 +17,33 @@ class Server {
   void begin() {
     if (!begun_) { listener_.begin(); listener_.setNoDelay(true); begun_ = true; }
   }
+  // Configure before advertising, and only change capabilities between print jobs.
+  void configure(bool air, bool color, bool duplex, const char *model) {
+    if (busy()) return;
+    bool changed = air_ != air || color_ != color || duplex_ != duplex || model_ != model;
+    air_ = air; color_ = color; duplex_ = duplex; model_ = model;
+    if (changed && advertised_) advertise(host_.c_str());
+  }
   void advertise(const char *hostname) {
-    // Caller has already started mDNS on the current STA or AP interface.
-    host_ = hostname;
+    // Replace registration when user changes capabilities or Wi-Fi reconnects.
+    String h = hostname; host_ = h;
+    mdns_service_remove("_ipp", "_tcp");
     MDNS.addService("ipp", "tcp", 631);
     MDNS.addServiceTxt("ipp", "tcp", "txtvers", "1");
     MDNS.addServiceTxt("ipp", "tcp", "qtotal", "1");
     MDNS.addServiceTxt("ipp", "tcp", "rp", "ipp/print");
-    MDNS.addServiceTxt("ipp", "tcp", "ty", "HP LaserJet P2015 (ESP32)");
-    MDNS.addServiceTxt("ipp", "tcp", "product", "(HP LaserJet P2015)");
-    MDNS.addServiceTxt("ipp", "tcp", "pdl", "image/pwg-raster");
-    MDNS.addServiceTxt("ipp", "tcp", "Color", "F");
-    MDNS.addServiceTxt("ipp", "tcp", "Duplex", "F");
-    // Do not advertise _universal / URF / ipp-everywhere before implementing them.
+    MDNS.addServiceTxt("ipp", "tcp", "ty", model_.c_str());
+    MDNS.addServiceTxt("ipp", "tcp", "product", model_.c_str());
+    MDNS.addServiceTxt("ipp", "tcp", "pdl", air_ ? "image/pwg-raster,image/urf" : "image/pwg-raster");
+    MDNS.addServiceTxt("ipp", "tcp", "Color", color_ ? "T" : "F");
+    MDNS.addServiceTxt("ipp", "tcp", "Duplex", duplex_ ? "T" : "F");
+    MDNS.addServiceTxt("ipp", "tcp", "UUID", uuid().substr(9).c_str());
+    if (air_) {
+      MDNS.addServiceTxt("ipp", "tcp", "URF", urfCaps().c_str());
+      esp_err_t err = mdns_service_subtype_add_for_host(nullptr, "_ipp", "_tcp", nullptr, "_universal");
+      Serial.printf("[AirPrint] _universal subtype: %d\n", int(err));
+    }
+    advertised_ = true;
   }
   void abort() {
     if (busy()) failActive("network-reset");
@@ -66,7 +81,7 @@ class Server {
   } slots_[3];
   struct Job {
     uint32_t id = 0, state = 3, created = 0;
-    std::string name, user, reason = "job-incoming";
+    std::string name, user, reason = "job-incoming", format, sides, color;
   } jobs_[4];
   WiFiServer listener_;
   PwgRaster raster_;
@@ -75,7 +90,27 @@ class Server {
   Activity activity_;
   bool begun_ = false, documentOpen_ = false;
   uint32_t activeId_ = 0, activeSince_ = 0, nextId_ = 1;
-  String host_ = "esp32-printserver";
+  String host_ = "esp32-printserver", model_ = "HP P2015 ESP32";
+  bool air_ = true, color_ = false, duplex_ = true, advertised_ = false;
+  std::string uuid() const {
+    String mac = WiFi.macAddress(); mac.replace(":", ""); mac.toLowerCase();
+    return std::string("urn:uuid:45535032-0000-4000-8000-") + mac.c_str();
+  }
+  std::string urfCaps() const {
+    return std::string("W8,RS300-600") + (color_ ? ",SRGB24" : "") + (duplex_ ? ",DM1" : "");
+  }
+  uint16_t validate(const Request &q) const {
+    if (q.status) return q.status;
+    if (q.format == "image/urf" && !air_) return FormatUnsupported;
+    if (q.color == "color" && !color_) return AttributesUnsupported;
+    if (q.sides != "one-sided" && !duplex_) return AttributesUnsupported;
+    return Ok;
+  }
+  void prepareRaster(const Request &q) {
+    raster_.reset(); raster_.setDuplex(q.sides.c_str());
+    raster_.setColor(color_ && q.color != "monochrome");
+    raster_.setFormat(q.format == "image/urf");
+  }
   Job *job(uint32_t id) { for (auto &j : jobs_) if (j.id == id && id) return &j; return nullptr; }
   String address() const { return WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : WiFi.softAPIP().toString(); }
   std::string uri() const { return std::string("ipp://") + address().c_str() + ":631/ipp/print"; }
@@ -125,9 +160,10 @@ class Server {
     r.text(0x45, "printer-uri-supported", uri());
     r.text(0x44, "uri-authentication-supported", "none");
     r.text(0x44, "uri-security-supported", "none");
-    r.text(0x42, "printer-name", "HP P2015 ESP32");
-    r.text(0x41, "printer-info", "HP LaserJet P2015 via ESP32, experimental IPP");
-    r.text(0x41, "printer-make-and-model", "HP LaserJet P2015");
+    r.text(0x42, "printer-name", model_.c_str());
+    r.text(0x41, "printer-info", model_.c_str());
+    r.text(0x41, "printer-make-and-model", model_.c_str());
+    r.text(0x45, "printer-uuid", uuid());
     r.text(0x41, "printer-location", "Local USB");
     r.text(0x45, "printer-more-info", std::string("http://") + address().c_str() + "/");
     r.integer("printer-up-time", millis()/1000);
@@ -144,8 +180,16 @@ class Server {
     r.text(0x48, "natural-language-configured", "en"); r.text(0x48, "generated-natural-language-supported", "en");
     r.text(0x49, "document-format-default", "image/pwg-raster");
     r.text(0x49, "document-format-supported", "image/pwg-raster");
+    if (air_) {
+      r.text(0x49, "", "image/urf");
+      r.text(0x44, "urf-supported", "W8"); r.text(0x44, "", "RS300-600");
+      if (color_) r.text(0x44, "", "SRGB24");
+      if (duplex_) r.text(0x44, "", "DM1");
+    }
+    r.text(0x44, "compression-supported", "none");
     r.text(0x44, "pwg-raster-document-type-supported", "black_1");
     r.text(0x44, "", "sgray_1"); r.text(0x44, "", "sgray_8");
+    if (color_) r.text(0x44, "", "srgb_8");
     r.resolution("pwg-raster-document-resolution-supported", 600); r.resolution("", 300);
     r.text(0x44, "pwg-raster-document-sheet-back", "normal");
     r.resolution("printer-resolution-default", 600);
@@ -163,9 +207,10 @@ class Server {
     }
     for (const char *m : {"media-bottom-margin-supported", "media-left-margin-supported", "media-right-margin-supported", "media-top-margin-supported"}) r.integer(m, 635);
     r.text(0x44, "sides-default", "one-sided"); r.text(0x44, "sides-supported", "one-sided");
-    r.text(0x44, "", "two-sided-long-edge"); r.text(0x44, "", "two-sided-short-edge");
-    r.text(0x44, "print-color-mode-default", "monochrome"); r.text(0x44, "print-color-mode-supported", "monochrome");
-    r.boolean("color-supported", false); r.boolean("page-ranges-supported", false);
+    if (duplex_) { r.text(0x44, "", "two-sided-long-edge"); r.text(0x44, "", "two-sided-short-edge"); }
+    r.text(0x44, "print-color-mode-default", color_ ? "color" : "monochrome"); r.text(0x44, "print-color-mode-supported", "monochrome");
+    if (color_) { r.text(0x44, "", "color"); r.text(0x44, "", "auto"); }
+    r.boolean("color-supported", color_); r.boolean("page-ranges-supported", false);
     r.integer("print-quality-default", 5, 0x23); r.integer("print-quality-supported", 5, 0x23); r.integer("", 4, 0x23);
     r.integer("orientation-requested-default", 3, 0x23); r.integer("orientation-requested-supported", 3, 0x23);
     r.integer("number-up-default", 1); r.integer("number-up-supported", 1);
@@ -185,7 +230,8 @@ class Server {
     const Request &q = s.request;
     Serial.printf("[IPP] operation=0x%04x request=%u format=%s status=0x%04x\n",
                   unsigned(q.operation), unsigned(q.id), q.format.c_str(), unsigned(q.status));
-    if (q.status) { status(s, q.status, "Unsupported request/settings; use A4, 300/600 dpi, monochrome, one/two-sided, one copy"); return; }
+    const uint16_t validation = validate(q);
+    if (validation) { status(s, validation, "Unsupported format or printer settings; use advertised A4 capabilities"); return; }
     switch (q.operation) {
       case GetPrinterAttributes: { Response r(q); printerAttributes(r); respond(s, r); break; }
       case ValidateJob: status(s, Ok); break;
@@ -215,7 +261,8 @@ class Server {
         if (!id) id = nextId_++;
         Job &j = jobs_[id % 4]; j = Job(); j.id = id; j.created = millis()/1000;
         j.name = q.name; j.user = q.user; activeId_ = id; activeSince_ = millis();
-        activity_(true); raster_.reset(); raster_.setDuplex(q.sides.c_str());
+        j.format = q.format; j.sides = q.sides; j.color = q.color;
+        activity_(true); prepareRaster(q);
         if (q.operation == CreateJob) {
           j.state = 4; j.reason = "job-data-insufficient";
           Response r(q); appendJob(r, j); respond(s, r);
@@ -227,6 +274,11 @@ class Server {
         if (!j) { status(s, NotFound); break; }
         if (!q.lastDocument) { status(s, AttributesUnsupported, "Only one document per job"); break; }
         if (documentOpen_ || activeId_ != q.jobId || j->state != 4) { status(s, NotPossible); break; }
+        Request effective = q;
+        if (!q.formatSpecified) effective.format = j->format;
+        effective.sides = j->sides; effective.color = j->color;
+        if (validate(effective)) { status(s, validate(effective)); break; }
+        prepareRaster(effective);
         s.jobId = q.jobId; s.accepted = true; documentOpen_ = true; j->state = 5; j->reason = "job-incoming";
         break;
       }
@@ -316,7 +368,7 @@ class Server {
       const bool usb = raster_.usbError();
       failActive(usb ? "aborted-by-system" : "document-format-error");
       if (usb) status(s, InternalError, "USB transfer failed");
-      else status(s, BadRequest, "Invalid or truncated PWG raster");
+      else status(s, BadRequest, "Invalid or truncated raster");
       return;
     }
     if (!flush_()) { failActive("aborted-by-system"); status(s, InternalError, "USB transfer failed"); return; }
@@ -369,7 +421,7 @@ class Server {
           Serial.printf("[IPP] Raster error: %s\n", raster_.error());
           const bool usb = raster_.usbError();
           failActive(usb ? "aborted-by-system" : "document-format-error");
-          status(s, usb ? InternalError : BadRequest, usb ? "USB transfer failed" : "Unsupported or malformed PWG raster"); return;
+          status(s, usb ? InternalError : BadRequest, usb ? "USB transfer failed" : "Unsupported or malformed raster"); return;
         }
       }
     }
