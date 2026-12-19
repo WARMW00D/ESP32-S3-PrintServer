@@ -1,9 +1,9 @@
 # ESP32-S3-PrintServer
 
 
-> **Experimental AirPrint 1.3.0**: see [AIRPRINT_TEST.md](AIRPRINT_TEST.md). URF in mono and RGB, CP2025 color profile, no BLE. Firmware and physical printer/Apple client testing pending.
+> **Experimental AirPrint 1.3.1**: see [AIRPRINT_TEST.md](AIRPRINT_TEST.md). URF in mono and RGB, CP2025 color profile, no BLE. S3 1.3.0 passed physical CP2025 RGB/mono URF at 600 dpi, Bonjour and chunked HTTP. 1.3.1 fixes mDNS/PJL and adds PDF client; new firmware and Apple-client verification pending.
 
-**Version 1.3.0 (test)**
+**Version 1.3.1 (test)**
 
 [Русская версия](README_ru.md)
 
@@ -35,7 +35,7 @@ Current scope: **A4 portrait, 300/600 dpi (600 default), monochrome, simplex or 
 including multi-page documents. Supported PWG types are `black_1`,
 `sgray_1` and `sgray_8`, with ordered dithering for gray and 6.35 mm margins.
 
-### New in 1.3.0 — Wi-Fi client power saving
+### New in 1.2.3 — Wi-Fi client power saving
 
 Wi-Fi modem sleep is enabled with `WiFi.setSleep(true)` when the device enters station/client mode. The standalone configuration access point is not changed.
 
