@@ -374,6 +374,10 @@ class Server {
     if (!flush_()) { failActive("aborted-by-system"); status(s, InternalError, "USB transfer failed"); return; }
     Job *j = job(s.jobId); j->state = 9; j->reason = "none";
     Serial.printf("[IPP] Job %u: %u pages transferred to USB (physical completion not tracked)\n", unsigned(j->id), unsigned(raster_.pages()));
+    Serial.printf("[IPP] Raster input=%llu bytes; PCL output=%llu bytes; RGB rows Mode2=%u Mode3=%u; job time=%lu ms\n",
+                  (unsigned long long)raster_.inputBytes(), (unsigned long long)raster_.pclBytes(),
+                  unsigned(raster_.mode2Rows()), unsigned(raster_.mode3Rows()),
+                  (unsigned long)(millis() - activeSince_));
     Response r(s.request); appendJob(r, *j); releaseActive(); respond(s, r);
   }
   void service(Slot &s) {
