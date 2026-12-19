@@ -9,6 +9,9 @@ import argparse
 import http.client
 import struct
 import tempfile
+import threading
+import time
+import sys
 from pathlib import Path
 from ipp_smoke import attribute, request, show
 
@@ -79,7 +82,13 @@ def write_pdf_urf(pdf, dest, dpi, color):
             samples = pix.samples_mv
             last = None
             repeat = 0
+            render_start = time.monotonic()
+            last_report = render_start
             for y in range(h):
+                now = time.monotonic()
+                if now - last_report >= 3:
+                    print(f"Rendering page {i}/{len(doc)}: {100*y/h:.1f}% ({now-render_start:.0f} s)", flush=True)
+                    last_report = now
                 if top <= y < top+pix.height:
                     offset = (y-top)*pix.stride
                     row = prefix + bytes(samples[offset:offset+pix.width*bpp]) + suffix
@@ -106,6 +115,67 @@ def chunks(f):
         if not data:
             return
         yield data
+
+class TransferProgress:
+    """Counts URF bytes after each HTTP send returns; not a USB acknowledgment."""
+    def __init__(self,total):
+        self.total=total
+        self.sent=0
+        self.start=time.monotonic()
+        self.last=self.start
+        self.phase="sending"
+        self.stop_event=threading.Event()
+        self.thread=threading.Thread(target=self.worker,daemon=True)
+        self.tty=sys.stderr.isatty()
+        self.lock=threading.Lock()
+
+    def update(self,n):
+        with self.lock:
+            self.sent+=n
+            self.last=time.monotonic()
+
+    def waiting(self):
+        with self.lock:
+            self.phase="waiting"
+            self.last=time.monotonic()
+        self.report(force=True)
+
+    def report(self,force=False):
+        with self.lock:
+            sent,last,phase=self.sent,self.last,self.phase
+        now=time.monotonic()
+        elapsed=max(now-self.start,0.001)
+        rate=sent/elapsed
+        if phase=="finished":
+            msg=f"100.0% | {sent:,}/{self.total:,} bytes | IPP response received | total {elapsed:.0f} s"
+        elif phase=="waiting":
+            msg=f"100.0% | {sent:,}/{self.total:,} bytes | Sent; waiting for IPP response {now-last:.0f} s"
+        else:
+            pct=100*sent/self.total if self.total else 100
+            eta=(self.total-sent)/rate if rate>0 else None
+            eta_text=f"{eta:.0f} s" if eta is not None else "--"
+            msg=(f"{pct:6.2f}% | {sent:,}/{self.total:,} bytes | "
+                 f"{rate/1024:.1f} KiB/s | elapsed {elapsed:.0f} s | ETA {eta_text} | "
+                 f"last progress {now-last:.0f} s ago")
+        print(("\r" if self.tty else "")+msg.ljust(125) if self.tty else msg,
+              end="\n" if force or not self.tty else "",file=sys.stderr,flush=True)
+
+    def worker(self):
+        interval=1 if self.tty else 5
+        while not self.stop_event.wait(interval):
+            self.report()
+
+    def __enter__(self):
+        print(f"Sending URF: {self.total:,} bytes ({self.total/1048576:.2f} MiB)",flush=True)
+        self.report()
+        self.thread.start()
+        return self
+
+    def __exit__(self,*exc):
+        self.stop_event.set()
+        self.thread.join()
+        self.report(force=True)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -137,16 +207,23 @@ def main():
         if len(body)+length > MAX_BODY:
             raise ValueError("IPP body too large")
         headers={"Content-Type":"application/ipp","Connection":"close"}
-        def parts():
-            yield body
-            yield from chunks(raster)
         if args.content_length:
             headers["Content-Length"]=str(length+len(body))
         conn=http.client.HTTPConnection(args.host,631,timeout=600)
         try:
-            conn.request("POST","/ipp/print",parts(),headers,encode_chunked=not args.content_length)
-            response=conn.getresponse()
-            data=response.read()
+            with TransferProgress(length) as progress:
+                def parts():
+                    yield body
+                    for data in chunks(raster):
+                        yield data
+                        # http.client has returned from sending this chunk.
+                        progress.update(len(data))
+                conn.request("POST","/ipp/print",parts(),headers,encode_chunked=not args.content_length)
+                progress.waiting()
+                response=conn.getresponse()
+                data=response.read()
+                with progress.lock:
+                    progress.phase="finished"
             print("HTTP",response.status,response.reason)
             if response.status != 200: raise SystemExit(1)
             raise SystemExit(0 if show(data)<0x0400 else 1)
