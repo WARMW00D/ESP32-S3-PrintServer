@@ -26,6 +26,30 @@ work with any printer exposing a standard bidirectional USB Printer Class
 
 ![Portal](Portal.png)
 
+## Apple AirPrint (iPhone, iPad and Mac)
+
+The ESP32 exposes a driverless IPP print endpoint with Bonjour (mDNS) discovery and the AirPrint URF raster format. It advertises `_ipp._tcp` with the `_universal` subtype when AirPrint is enabled. The USB printer does not need its own Wi-Fi or AirPrint implementation.
+
+**Setup**
+
+1. Connect the USB printer to the print server and connect the Apple device to the same Wi-Fi/LAN.
+2. Open the print server web portal → **AirPrint / IPP** (`http://BOARD_IP/airprint`).
+3. Enable **AirPrint (URF / Bonjour)**. Leave the printer profile on **Auto**, or choose **HP CP2025 RGB** for tested color printing. Select duplex only if the physical printer supports it, then click **Save**.
+4. On iPhone/iPad, open a document or photo, choose **Share → Print → Printer**, then select the detected printer model. On macOS, use **System Settings → Printers & Scanners → Add Printer** and select AirPrint if offered. No HP-specific driver is required for the AirPrint path.
+
+The endpoint is `ipp://BOARD_IP:631/ipp/print`. Supported formats are `image/urf` (when AirPrint is enabled) and `image/pwg-raster`. The client renders the document; the ESP32 converts raster rows to PCL 5. A4, 300/600 dpi, black-and-white and CP2025 RGB color are supported within the configured profile. No native PDF/JPEG interpreter, Apple certification, or universal printer compatibility is claimed.
+
+**Verification without an iPhone:** from the sketch directory, substitute the board IP:
+
+```powershell
+python -m pip install zeroconf pymupdf
+python tools/airprint_smoke.py --discover
+python tools/airprint_smoke.py 192.168.1.100
+python tools/airprint_pdf.py 192.168.1.100 test.pdf --color --dpi 600
+```
+
+The URF protocol, Bonjour discovery, monochrome/color output and streaming were tested using PC scripts and a physical CP2025 on earlier test builds. Apple iOS/iPadOS/macOS printing itself has **not yet been verified on Apple hardware**. See [AIRPRINT_TEST.md](AIRPRINT_TEST.md) for troubleshooting and detailed limitations.
+
 ## Android printing (IPP)
 
 The new endpoint `ipp://BOARD_IP:631/ipp/print` accepts **PWG Raster** and
