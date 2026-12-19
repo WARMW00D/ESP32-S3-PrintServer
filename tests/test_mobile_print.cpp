@@ -124,7 +124,7 @@ int main(int argc,char **argv){
   r=request(ValidateJob);r.text(0x49,"document-format","application/pdf");r.end();parser.reset();for(uint8_t b:r.bytes)result=parser.feed(b);assert(result==1&&parser.request().status==FormatUnsupported);
   // End-of-attributes byte embedded in a value must not terminate the request.
   r=request(ValidateJob);r.text(0x42,"job-name",std::string("x\3y",3));r.end();parser.reset();for(uint8_t b:r.bytes)result=parser.feed(b);assert(result==1&&parser.request().name.size()==3);
-  Server server(writer,ready,flush,activity);server.begin();server.advertise("test");
+  Server server(writer,ready,flush,activity);server.begin();server.advertise("test");assert(mdnsRemoveCalls==0);
   r=request(GetPrinterAttributes);r.end();auto socket=send(r.bytes);run(server,socket);assert(responseStatus(*socket)==Ok);
   std::string attrs(socket->output.begin(),socket->output.end());assert(attrs.find("image/pwg-raster")!=attrs.npos);assert(attrs.find("image/urf")!=attrs.npos);
   socket=send(printBody(),true,true);run(server,socket);assert(responseStatus(*socket)==Ok&&!server.busy()&&!active);
@@ -150,7 +150,7 @@ int main(int argc,char **argv){
   // USB failure midway through a raster must not be reported as completed.
   usbOk=false;query=send(printBody());run(server,query);assert(responseStatus(*query)!=Ok&&!server.busy());usbOk=true;
   if(argc>1){std::ifstream f(argv[1],std::ios::binary);std::vector<uint8_t> external((std::istreambuf_iterator<char>(f)),{});assert(!external.empty());d.reset();decode(external,d);assert(d.finish());std::cout<<"External CUPS PWG fixture passed\n";}
-  server.configure(true,true,false,"HP Color LaserJet CP2025 ESP32");
+  server.configure(true,true,false,"HP Color LaserJet CP2025 ESP32");assert(mdnsRemoveCalls==1);
   r=request(GetPrinterAttributes);r.end();query=send(r.bytes);run(server,query);assert(responseStatus(*query)==Ok);
   attrs.assign(query->output.begin(),query->output.end()); assert(attrs.find("image/urf")!=attrs.npos && attrs.find("SRGB24")!=attrs.npos);
   r=request(PrintJob);r.text(0x49,"document-format","image/urf");r.group(2);r.text(0x44,"print-color-mode","color");r.end();v=makeUrf(true);r.bytes.insert(r.bytes.end(),v.begin(),v.end());
