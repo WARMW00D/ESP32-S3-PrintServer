@@ -1,5 +1,5 @@
 {
-  "base_commit": "83bc5339b3f16552590d95a55d7c20db0e841d73",
+  "base_commit": "54c4bd17a10aa6ebe47891e31123901a42f26bf6",
   "arduino_core": "3.3.12",
   "fqbn": "esp32:esp32:esp32s3:CDCOnBoot=default,USBMode=default,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi",
   "libraries": {
@@ -24,8 +24,8 @@
       "commit": "3b8364267c3ee6e16bad91bc2101aefbd5b5915f"
     }
   },
-  "scope": "Experimental IPP / A4 portrait / 600 dpi default (300 supported) / monochrome / simplex or HP P2015d duplex / one copy / PCL mode 2 PackBits / blank-row skipping / buffered USB output",
+  "scope": "Experimental AirPrint/URF W8 + SRGB24 and PWG -> PCL 5 mono / RGB; A4 300/600 dpi, simplex or configured duplex; no BLE. Host tests passed; firmware build and hardware unverified.",
   "hardware_tested": false,
-  "version": "1.2.3",
+  "version": "1.3.0",
   "build_verified": false
 }
