@@ -100,6 +100,24 @@ int main(int argc,char **argv){
    v.insert(v.end(),p.begin(),p.end());decode(v,d);assert(d.finish());auto rows=pclRows(printed,292);
    assert(rows.size()==1010-75);
    for(size_t y=0;y<rows.size();++y){bool black=y>=1000-75;for(size_t k=0;k<291;++k)assert(rows[y][k]==(black?255:0));assert(rows[y][291]==(black?0xc0:0));}}
+  // Independent PCL method 3 round trip, including extension bytes,
+  // identical rows, maximum replacement length and output budget.
+  {std::vector<uint8_t> seed(13980, 255), in=seed, packed(seed.size()*2);
+   for(size_t offset : {size_t(0),size_t(30),size_t(31),size_t(286),size_t(541),size_t(13971)}) {
+    in=seed; for(size_t i=offset;i<offset+9;++i)in[i]=uint8_t(i);
+    size_t n=deltaRow(in.data(),seed.data(),seed.size(),packed.data(),packed.size());
+    assert(n<=packed.size());
+    auto back=seed;size_t p=0,at=0;
+    while(p<n){uint8_t cmd=packed[p++];size_t off=cmd&31;
+     if(off==31){uint8_t ext;do{assert(p<n);ext=packed[p++];off+=ext;}while(ext==255);}
+     at+=off;size_t count=(cmd>>5)+1;assert(at+count<=back.size()&&p+count<=n);
+     for(size_t j=0;j<count;++j)back[at++]=packed[p++];
+    }
+    assert(back==in);assert(deltaRow(in.data(),seed.data(),seed.size(),packed.data(),n-1)>n-1);
+   }
+   assert(deltaRow(seed.data(),seed.data(),seed.size(),packed.data(),packed.size())==2);
+   assert(packed[0]==0&&packed[1]==255);
+  }
   // PackBits round trip on random rows of every length up to a 600 dpi row.
   {std::vector<uint8_t> out(583+583/128+1);srand(7);
    for(unsigned t=0;t<4000;++t){std::vector<uint8_t> in(1+t%583);for(auto&b:in)b=rand()%3?uint8_t(t%5?0:255):uint8_t(rand());
