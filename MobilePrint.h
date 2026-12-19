@@ -1,5 +1,5 @@
 #pragma once
-// Experimental Android IPP endpoint. This is not an AirPrint/Mopria certification.
+// Experimental IPP/AirPrint endpoint. No Apple/Mopria certification.
 #include <WiFi.h>
 #include <ESPmDNS.h>
 #include <mdns.h>
@@ -22,12 +22,12 @@ class Server {
     if (busy()) return;
     bool changed = air_ != air || color_ != color || duplex_ != duplex || model_ != model;
     air_ = air; color_ = color; duplex_ = duplex; model_ = model;
-    if (changed && advertised_) advertise(host_.c_str());
+    if (changed && advertised_) advertise(host_.c_str(), true);
   }
-  void advertise(const char *hostname) {
+  void advertise(const char *hostname, bool replaceExisting = false) {
     // Replace registration when user changes capabilities or Wi-Fi reconnects.
     String h = hostname; host_ = h;
-    mdns_service_remove("_ipp", "_tcp");
+    if (replaceExisting) mdns_service_remove("_ipp", "_tcp");
     MDNS.addService("ipp", "tcp", 631);
     MDNS.addServiceTxt("ipp", "tcp", "txtvers", "1");
     MDNS.addServiceTxt("ipp", "tcp", "qtotal", "1");
