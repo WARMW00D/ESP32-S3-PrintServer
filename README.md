@@ -1,9 +1,11 @@
 # ESP32-S3-PrintServer
 
+> **Quiet diagnostics:** USB GET_PORT_STATUS instead of background PJL. Manual PJL available in AirPrint/IPP settings. [Test instructions](AIRPRINT_TEST.md).
 
-> **Experimental AirPrint 1.3.1**: see [AIRPRINT_TEST.md](AIRPRINT_TEST.md). URF in mono and RGB, CP2025 color profile, no BLE. S3 1.3.0 passed physical CP2025 RGB/mono URF at 600 dpi, Bonjour and chunked HTTP. 1.3.1 fixes mDNS/PJL and adds PDF client; new firmware and Apple-client verification pending.
 
-**Version 1.3.1 (test)**
+> **Experimental AirPrint 1.3.2**: see [AIRPRINT_TEST.md](AIRPRINT_TEST.md). URF in mono and RGB, CP2025 color profile, no BLE. S3 1.3.0 passed physical CP2025 RGB/mono URF at 600 dpi, Bonjour and chunked HTTP. 1.3.2 fixes mDNS/PJL and adds PDF client; new firmware and Apple-client verification pending.
+
+**Version 1.3.2 (test)**
 
 [Русская версия](README_ru.md)
 
@@ -81,9 +83,7 @@ The portal password does not protect port 631.
 - **Real printer identification** — reads the actual USB string descriptors
   (manufacturer/product/serial) reported by the device during enumeration,
   no guessing from VID/PID tables.
-- **Live PJL status monitoring** — polls `@PJL INFO STATUS` between jobs for
-  PJL-capable (HP-style PCL) printers and surfaces paper-out / offline /
-  error conditions on the dashboard.
+- **USB status monitoring / manual PJL** — polls USB Printer Class GET_PORT_STATUS without sending print data; detailed PJL is manual only.
 - **Web dashboard** — a small dark-themed control panel served by the board
   itself: printer state, USB connection details, WiFi info, free memory,
   and step-by-step printer-setup instructions for Windows and macOS with
