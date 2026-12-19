@@ -126,7 +126,7 @@ ol b{color:#e2e8f0}
     <button class="btn btn-primary" id="o-test" onclick="testOled()" data-i18n="oledTest">-</button>
     <div class="raw" id="o-result" role="status"></div>
   </div>
-  <div class="foot">ESP32 Print Server · 1.3.0</div>
+  <div class="foot">ESP32 Print Server · 1.3.1</div>
 </div>
 
 <script>
