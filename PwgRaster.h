@@ -178,9 +178,13 @@ class PwgRaster {
         // RGB raster rows must be sent in full; zero padding would be black.
         const uint8_t *rgb = rowData_ + 3 * margin_;
         size_t count = outWidth * 3;
-        size_t nPacked = packBits(rgb, count, packed_);
+        size_t nPacked = 0;
         uint8_t mode = 2;
 #if MOBILE_PRINT_COLOR_DELTA
+        if (seedValid_ && memcmp(rgb, seed_, count)==0) {
+          packed_[0]=0; packed_[1]=rgb[0]; nPacked=2; mode=3;
+        } else {
+          nPacked = packBits(rgb, count, packed_);
         if (seedValid_) {
           // A mode switch takes five bytes. Only choose delta if it wins.
           const size_t budget = nPacked > (colorMode_ == 2 ? 5u : 0u)
@@ -192,12 +196,15 @@ class PwgRaster {
             nPacked = packBits(rgb, count, packed_);
           }
         }
+        }
         if (mode != colorMode_) {
           if (!text(mode == 3 ? "\033*b3M" : "\033*b2M")) return false;
           colorMode_ = mode;
         }
         memcpy(seed_, rgb, count);
         seedValid_ = true;
+#else
+        nPacked = packBits(rgb, count, packed_);
 #endif
         if (mode == 3) ++mode3Rows_; else ++mode2Rows_;
         char cmd[32];

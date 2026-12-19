@@ -18,10 +18,10 @@ class Server {
     if (!begun_) { listener_.begin(); listener_.setNoDelay(true); begun_ = true; }
   }
   // Configure before advertising, and only change capabilities between print jobs.
-  void configure(bool air, bool color, bool duplex, const char *model) {
+  void configure(bool air, bool color, bool duplex, const char *model, const char *deviceId = "") {
     if (busy()) return;
-    bool changed = air_ != air || color_ != color || duplex_ != duplex || model_ != model;
-    air_ = air; color_ = color; duplex_ = duplex; model_ = model;
+    bool changed = air_ != air || color_ != color || duplex_ != duplex || model_ != model || deviceId_ != deviceId;
+    air_ = air; color_ = color; duplex_ = duplex; model_ = model; deviceId_ = deviceId;
     if (changed && advertised_) advertise(host_.c_str(), true);
   }
   void advertise(const char *hostname, bool replaceExisting = false) {
@@ -91,6 +91,11 @@ class Server {
   bool begun_ = false, documentOpen_ = false;
   uint32_t activeId_ = 0, activeSince_ = 0, nextId_ = 1;
   String host_ = "esp32-printserver", model_ = "HP P2015 ESP32";
+  std::string deviceId_;
+  uint8_t docRx_[4096];
+  size_t rxPos_ = 0, rxLen_ = 0;
+  uint64_t rxUs_ = 0, drainUs_ = 0;
+  uint32_t rxReads_ = 0;
   bool air_ = true, color_ = false, duplex_ = true, advertised_ = false;
   std::string uuid() const {
     String mac = WiFi.macAddress(); mac.replace(":", ""); mac.toLowerCase();
@@ -107,6 +112,7 @@ class Server {
     return Ok;
   }
   void prepareRaster(const Request &q) {
+    rxPos_ = rxLen_ = 0; rxUs_ = drainUs_ = 0; rxReads_ = 0;
     raster_.reset(); raster_.setDuplex(q.sides.c_str());
     raster_.setColor(color_ && q.color != "monochrome");
     raster_.setFormat(q.format == "image/urf");
@@ -163,6 +169,21 @@ class Server {
     r.text(0x42, "printer-name", model_.c_str());
     r.text(0x41, "printer-info", model_.c_str());
     r.text(0x41, "printer-make-and-model", model_.c_str());
+    if (!deviceId_.empty()) {
+      // The USB command set applies to RAW, not to this IPP endpoint.
+      std::string id;
+      size_t from=0;
+      while (from < deviceId_.size()) {
+        size_t end=deviceId_.find(';',from);
+        if (end==std::string::npos) break;
+        std::string field=deviceId_.substr(from,end-from);
+        if (field.compare(0,4,"MFG:")==0 || field.compare(0,4,"MDL:")==0 ||
+            field.compare(0,13,"MANUFACTURER:")==0 || field.compare(0,6,"MODEL:")==0)
+          id += field + ";";
+        from=end+1;
+      }
+      if (!id.empty()) r.text(0x41, "printer-device-id", id+"CMD:PWGRaster;");
+    }
     r.text(0x45, "printer-uuid", uuid());
     r.text(0x41, "printer-location", "Local USB");
     r.text(0x45, "printer-more-info", std::string("http://") + address().c_str() + "/");
@@ -325,19 +346,40 @@ class Server {
   }
   // Returns a body octet, -1 when waiting, -2 when framed body is complete,
   // -3 on malformed HTTP framing. Also bounds chunk lines and trailers.
+  // Only an accepted print job uses the shared read-ahead buffer. Query and
+  // cancel sockets remain independent; no read-ahead crosses an IPP job.
+  int bodyAvailable(Slot &s) {
+    if (s.accepted && rxPos_ < rxLen_) return int(rxLen_ - rxPos_);
+    return s.client.available();
+  }
+  int readBodyOctet(Slot &s) {
+    if (!s.accepted) return s.client.read();
+    if (rxPos_ == rxLen_) {
+      int available = s.client.available();
+      if (available <= 0) return -1;
+      size_t take = size_t(available);
+      if (take > sizeof(docRx_)) take = sizeof(docRx_);
+      uint32_t t = micros();
+      int got = s.client.read(docRx_, take);
+      rxUs_ += uint32_t(micros()-t); ++rxReads_;
+      if (got <= 0) return -1;
+      rxPos_ = 0; rxLen_ = size_t(got);
+    }
+    return docRx_[rxPos_++];
+  }
   int bodyByte(Slot &s) {
     if (s.bodyDone) return -2;
     if (!s.chunked) {
       if (!s.remaining) { s.bodyDone = true; return -2; }
-      if (!s.client.available()) return -1;
-      --s.remaining; return s.client.read();
+      if (!bodyAvailable(s)) return -1;
+      int b = readBodyOctet(s); if (b < 0) return -1; --s.remaining; return b;
     }
     // Limit framing work per call even if a peer sends many empty trailers.
-    for (unsigned budget = 0; budget < 128 && s.client.available(); ++budget) {
-      if (s.chunkLeft) { --s.chunkLeft; int b = s.client.read(); if (!s.chunkLeft) s.chunkCR = true; return b; }
-      if (s.chunkCR) { if (s.client.read() != '\r') return -3; s.chunkCR = false; s.chunkLF = true; continue; }
-      if (s.chunkLF) { if (s.client.read() != '\n') return -3; s.chunkLF = false; continue; }
-      int b = s.client.read(); s.line += char(b);
+    for (unsigned budget = 0; budget < 128 && bodyAvailable(s); ++budget) {
+      if (s.chunkLeft) { int b = readBodyOctet(s); if (b < 0) return -1; --s.chunkLeft; if (!s.chunkLeft) s.chunkCR = true; return b; }
+      if (s.chunkCR) { int b=readBodyOctet(s); if (b<0) return -1; if (b != '\r') return -3; s.chunkCR = false; s.chunkLF = true; continue; }
+      if (s.chunkLF) { int b=readBodyOctet(s); if (b<0) return -1; if (b != '\n') return -3; s.chunkLF = false; continue; }
+      int b = readBodyOctet(s); if (b < 0) return -1; s.line += char(b);
       if (s.line.length() > 256) return -3;
       if (b != '\n') continue;
       if (!s.line.endsWith("\r\n")) return -3;
@@ -378,6 +420,7 @@ class Server {
                   (unsigned long long)raster_.inputBytes(), (unsigned long long)raster_.pclBytes(),
                   unsigned(raster_.mode2Rows()), unsigned(raster_.mode3Rows()),
                   (unsigned long)(millis() - activeSince_));
+    Serial.printf("[IPP] Buffered socket reads=%u, read=%llu ms; raster drain (incl. USB)=%llu ms\n", unsigned(rxReads_), (unsigned long long)(rxUs_/1000), (unsigned long long)(drainUs_/1000));
     Response r(s.request); appendJob(r, *j); releaseActive(); respond(s, r);
   }
   void service(Slot &s) {
@@ -393,7 +436,10 @@ class Server {
     for (unsigned budget = 0; budget < 16384 && s.used; ++budget) {
       // Pending raster rows are output even when the sender is waiting for a response.
       if (s.accepted && raster_.pending()) {
-        if (!raster_.drain()) { failActive("aborted-by-system"); status(s, InternalError, "USB transfer failed"); return; }
+        uint32_t t = micros();
+        bool drained = raster_.drain();
+        drainUs_ += uint32_t(micros()-t);
+        if (!drained) { failActive("aborted-by-system"); status(s, InternalError, "USB transfer failed"); return; }
         s.last = millis();
         if (uint32_t(millis() - started) > 25) return;
         continue;
@@ -431,7 +477,7 @@ class Server {
     }
     // Never complete or close while decoded rows still wait for USB.
     if (s.used && s.accepted && raster_.pending()) return;
-    if (s.used && !s.client.connected() && !s.client.available()) {
+    if (s.used && !s.client.connected() && !bodyAvailable(s)) {
       // Content-Length may end on the last octet even after the peer sent FIN.
       if (s.headersDone && !s.chunked && !s.remaining) { complete(s); return; }
       if (s.jobId && s.jobId == activeId_) failActive("job-data-timeout");

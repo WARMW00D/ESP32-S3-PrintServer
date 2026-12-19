@@ -69,6 +69,7 @@
 #include <WiFiUdp.h>
 #include <ESPmDNS.h>
 #include "MobilePrint.h"
+#include "PrinterDiscovery.h"
 #include <Preferences.h>
 #include <WebServer.h>
 #include <Adafruit_NeoPixel.h>
@@ -205,6 +206,9 @@ bool oledBurnInProtected = false;
 
 // ---- SSDP / UPnP ----
 WiFiUDP ssdpUdp;
+WiFiUDP discoveryUdp;
+String printerDeviceId;
+bool deviceIdPending=false;
 String deviceUuid;              // стабильный uuid, хранится в NVS — используется как UPnP UDN
 uint32_t lastSsdpAnnounceMs = 0;
 char ssdpRecvBuf[600];
@@ -914,6 +918,25 @@ void handleOledTest() {
 
 // Auto only claims color for the supported CP2025 family; other printers
 // keep the mono backend. User can override the profile and physical duplex.
+// SNMP discovery only on trusted station LAN, no SET or printer I/O.
+void pollPrinterDiscovery() {
+  if(WiFi.status()!=WL_CONNECTED) return;
+  int n=discoveryUdp.parsePacket();
+  if(n<=0) return;
+  if(n>1472) { discoveryUdp.flush(); return; }
+  uint8_t packet[1472];
+  int got=discoveryUdp.read(packet,n);
+  if(got!=n) return;
+  auto reply=printerdiscovery::respond(packet,size_t(got),{
+    printerProduct.c_str(), printerSerial.c_str(), printerDeviceId.c_str(),
+    printerReady, mobileIpp.busy(), usbPortStatus
+  });
+  if(!reply.empty()) {
+    discoveryUdp.beginPacket(discoveryUdp.remoteIP(),discoveryUdp.remotePort());
+    discoveryUdp.write(reply.data(),reply.size());discoveryUdp.endPacket();
+  }
+}
+
 void refreshMobilePrintProfile() {
   if (mobileIpp.busy() || printerIsBusyPrinting) return;
   String model = printerProduct; model.toLowerCase();
@@ -922,7 +945,7 @@ void refreshMobilePrintProfile() {
   bool duplex = mobileDuplex == "on" || (mobileDuplex == "auto" &&
     (model.indexOf("p2015") >= 0 || model.indexOf("cp2025dn") >= 0 || model.indexOf("cp2025d") >= 0));
   const char *name = color ? "HP Color LaserJet CP2025 ESP32" : "HP LaserJet ESP32";
-  mobileIpp.configure(airprintEnabled, color, duplex, name);
+  mobileIpp.configure(airprintEnabled, color, duplex, printerProduct.length() ? printerProduct.c_str() : name, printerDeviceId.c_str());
 }
 
 void handleAirPrintSettings() {
@@ -949,7 +972,9 @@ void handleAirPrintSettings() {
   }
   page += "</select></label><button>Save / Сохранить</button></form>"
     "<h2>Printer diagnostics / Диагностика</h2><p>USB status is polled automatically. PJL can wake the printer.</p>"
-    "<form action='/printer-pjl' method='POST'><button>PJL status / Опросить PJL</button></form></html>";
+    "<form action='/printer-pjl' method='POST'><button>PJL status / Опросить PJL</button></form>";
+  String id=printerDeviceId; id.replace("&","&amp;"); id.replace("<","&lt;"); id.replace(">","&gt;");
+  page += "<h3>IEEE 1284 Device ID</h3><pre style='white-space:pre-wrap;overflow-wrap:anywhere'>" + (id.length()?id:String("Unavailable / Нет данных")) + "</pre></html>";
   configServer.send(200, "text/html; charset=utf-8", page);
 }
 
@@ -981,6 +1006,7 @@ void handleApiStatus() {
   j += "\"manufacturer\":\"" + jsonEscape(printerManufacturer) + "\",";
   j += "\"product\":\"" + jsonEscape(printerProduct) + "\",";
   j += "\"serial\":\"" + jsonEscape(printerSerial) + "\",";
+  j += "\"deviceId\":\"" + jsonEscape(printerDeviceId) + "\",";
   j += "\"portStatus\":" + String(usbPortStatus) + ",";
   j += "\"pjlRaw\":\"" + jsonEscape(lastPrinterStatusRaw) + "\"";
   j += "},";
@@ -1450,6 +1476,7 @@ void onUsbDeviceConnected(const EspUsbHostDeviceInfo &device) {
     printerManufacturer = String(device.manufacturer);
     printerProduct = String(device.product);
     printerSerial = String(device.serial);
+    printerDeviceId = ""; deviceIdPending=true;
 
     // ВАЖНО: bulk OUT transfer, чья длина кратна максимальному размеру
     // пакета эндпоинта (MPS), не завершается сама по себе без
@@ -1508,7 +1535,7 @@ void onUsbDeviceDisconnected(const EspUsbHostDeviceInfo &device) {
     printerIsBusyPrinting = false;
     printerManufacturer = "";
     printerProduct = "";
-    printerSerial = "";
+    printerSerial = ""; printerDeviceId = ""; deviceIdPending=false;
     recomputeIdleLedState();
   }
 }
@@ -1722,6 +1749,17 @@ bool statusTextIndicatesBusy(const String &status) {
 // USB Printer Class 1.1 GET_PORT_STATUS: interface recipient, EP0 IN.
 // No bulk OUT/PJL data is sent, so a status query is not a print job.
 // Bit 3: NOT ERROR, bit 4: SELECTED, bit 5: PAPER EMPTY.
+// Deferred to the Arduino loop rather than the USB callback.
+void readPrinterDeviceId() {
+  if(!deviceIdPending||!printerReady||mobileIpp.busy()||printerIsBusyPrinting)return;
+  deviceIdPending=false; uint8_t addr=printerAddress;
+  uint8_t raw[1024];size_t got=0;
+  bool ok=usb.vendorControlTransfer(0xA1,0,0,uint16_t(PRINTER_INTERFACE_NUMBER)<<8,raw,sizeof(raw),&got,addr,1000);
+  if(!printerReady||printerAddress!=addr)return;
+  if(ok)printerDeviceId=String(printerdiscovery::deviceId(raw,got).c_str());
+  Serial.printf("[USB] IEEE1284 Device ID: %s\n",printerDeviceId.c_str());
+}
+
 void checkPrinterStatusPeriodic() {
   if (!printerReady || mobileIpp.busy()) return;
   if (millis() - lastPrinterStatusCheckMs < PRINTER_STATUS_INTERVAL_MS) return;
@@ -1834,6 +1872,7 @@ bool connectWiFi() {
 
   ensurePortalRunning();
   setupSsdp();
+  discoveryUdp.stop(); discoveryUdp.begin(161);
 
   recomputeIdleLedState();
   return true;
@@ -2211,10 +2250,12 @@ void loop() {
   configServer.handleClient(); // портал теперь работает постоянно, не только в AP-режиме
   loopSsdp();                  // SSDP: отвечает на M-SEARCH, периодически шлёт ssdp:alive
 
+  readPrinterDeviceId();
   checkPrinterStatusPeriodic(); // USB class GET_PORT_STATUS, не PJL
 
   refreshMobilePrintProfile();
   mobileIpp.poll();
+  pollPrinterDiscovery();
   servePrintClients();
 
 #if ENABLE_OLED_DISPLAY

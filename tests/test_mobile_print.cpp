@@ -3,6 +3,7 @@
 #include <iostream>
 #include <fstream>
 #include "MobilePrint.h"
+#include "PrinterDiscovery.h"
 using namespace mobileprint;
 std::vector<uint8_t> printed;
 bool usbReady=true, usbOk=true, flushOk=true, active=false;
@@ -100,6 +101,29 @@ int main(int argc,char **argv){
    v.insert(v.end(),p.begin(),p.end());decode(v,d);assert(d.finish());auto rows=pclRows(printed,292);
    assert(rows.size()==1010-75);
    for(size_t y=0;y<rows.size();++y){bool black=y>=1000-75;for(size_t k=0;k<291;++k)assert(rows[y][k]==(black?255:0));assert(rows[y][291]==(black?0xc0:0));}}
+  // Independent device ID parsing and SNMP v1 / v2c GET, GETNEXT and malformed packets.
+  {
+    using namespace printerdiscovery;
+    const char* text="MFG:HP;MDL:CP2025;CMD:PCL;";
+    Bytes raw={0,uint8_t(strlen(text)+2)};raw.insert(raw.end(),text,text+strlen(text));
+    assert(deviceId(raw.data(),raw.size())==text);
+    assert(deviceId(raw.data(),raw.size()-1).empty());
+    const Oid key={1,3,6,1,4,1,2699,1,2,1,2,1,1,3,1};
+    auto query=[&](uint8_t op,const Oid& k,uint8_t ver){
+      Bytes pair=oid(k);append(pair,tlv(5,{}));
+      Bytes pdu=integer(42);append(pdu,integer(0));append(pdu,integer(0));append(pdu,tlv(0x30,tlv(0x30,pair)));
+      Bytes message=integer(ver);append(message,str("public"));append(message,tlv(op,pdu));return tlv(0x30,message);
+    };
+    Info info={"CP2025","123",text,true,false,0x18};
+    for(uint8_t ver : {0,1}) {
+      auto q=query(0xA0,key,ver);auto reply=respond(q.data(),q.size(),info);
+      assert(std::search(reply.begin(),reply.end(),text,text+strlen(text))!=reply.end());
+      assert(respond(q.data(),q.size()-1,info).empty());
+      auto next=key;next.back()=0;q=query(0xA1,next,ver);reply=respond(q.data(),q.size(),info);
+      assert(std::search(reply.begin(),reply.end(),text,text+strlen(text))!=reply.end());
+      q=query(0xA3,key,ver);assert(respond(q.data(),q.size(),info).empty());
+    }
+  }
   // Independent PCL method 3 round trip, including extension bytes,
   // identical rows, maximum replacement length and output budget.
   {std::vector<uint8_t> seed(13980, 255), in=seed, packed(seed.size()*2);
