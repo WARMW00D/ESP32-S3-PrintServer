@@ -6,6 +6,10 @@
 #include <string.h>
 #include <stdio.h>
 
+#ifndef MOBILE_PRINT_COLOR_DELTA
+#define MOBILE_PRINT_COLOR_DELTA 1
+#endif
+
 namespace mobileprint {
 inline uint32_t be32(const uint8_t *p) {
   return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) |
@@ -40,6 +44,39 @@ inline size_t packBits(const uint8_t *in, size_t n, uint8_t *out) {
   return o;
 }
 
+// PCL method 3: replace up to 8 bytes relative to the preceding row.
+// Return capacity+1 if the delta does not fit the caller's budget.
+inline size_t deltaRow(const uint8_t *in, const uint8_t *seed, size_t n,
+                       uint8_t *out, size_t capacity) {
+  size_t pos = 0, o = 0;
+  while (pos < n) {
+    size_t start = pos;
+    while (start < n && in[start] == seed[start]) ++start;
+    if (start == n) break;
+    size_t count = 1;
+    while (count < 8 && start + count < n &&
+           in[start + count] != seed[start + count]) ++count;
+    size_t offset = start - pos;
+    size_t ext = offset >= 31 ? 1 + (offset - 31) / 255 : 0;
+    if (1 + ext + count > capacity - o) return capacity + 1;
+    out[o++] = uint8_t(((count - 1) << 5) | (offset < 31 ? offset : 31));
+    if (offset >= 31) {
+      offset -= 31;
+      while (offset >= 255) { out[o++] = 255; offset -= 255; }
+      out[o++] = uint8_t(offset);
+    }
+    memcpy(out + o, in + start, count);
+    o += count; pos = start + count;
+  }
+  // An explicit one-byte replacement also represents an identical row.
+  // Avoid relying on printer-specific zero-length transfer behavior.
+  if (!o && n) {
+    if (capacity < 2) return capacity + 1;
+    out[o++] = 0; out[o++] = in[0];
+  }
+  return o;
+}
+
 class PwgRaster {
  public:
   typedef bool (*Writer)(const uint8_t *, size_t);
@@ -48,13 +85,17 @@ class PwgRaster {
     state_ = Sync; pos_ = rowPos_ = row_ = pages_ = repeat_ = run_ = 0;
     urf_ = false; expectedPages_ = 0; pixelPos_ = 0; colorPage_ = false;
     started_ = pageOpen_ = false; error_ = nullptr;
-    outLen_ = 0; blankRows_ = 0;
+    outLen_ = 0; blankRows_ = 0; inputBytes_ = pclBytes_ = 0; mode2Rows_ = mode3Rows_ = 0;
   }
   const char *error() const { return error_; }
   bool usbError() const { return error_ && strcmp(error_, "USB write failed") == 0; }
   bool pending() const { return state_ == Emit; }
   uint32_t pages() const { return pages_; }
   bool started() const { return started_; }
+  uint64_t inputBytes() const { return inputBytes_; }
+  uint64_t pclBytes() const { return pclBytes_; }
+  uint32_t mode2Rows() const { return mode2Rows_; }
+  uint32_t mode3Rows() const { return mode3Rows_; }
   void setDuplex(const char *sides) {
     duplex_ = sides && strcmp(sides, "two-sided-long-edge") == 0 ? 1 :
               sides && strcmp(sides, "two-sided-short-edge") == 0 ? 2 : 0;
@@ -66,6 +107,7 @@ class PwgRaster {
   // Caller must drain pending rows before feeding more input. Never retain a page.
   bool feed(uint8_t byte) {
     if (error_) return false;
+    ++inputBytes_;
     switch (state_) {
       case Sync:
         if (!pos_) urf_ = byte == 'U';
@@ -136,7 +178,28 @@ class PwgRaster {
         // RGB raster rows must be sent in full; zero padding would be black.
         const uint8_t *rgb = rowData_ + 3 * margin_;
         size_t count = outWidth * 3;
-        const size_t nPacked = packBits(rgb, count, packed_);
+        size_t nPacked = packBits(rgb, count, packed_);
+        uint8_t mode = 2;
+#if MOBILE_PRINT_COLOR_DELTA
+        if (seedValid_) {
+          // A mode switch takes five bytes. Only choose delta if it wins.
+          const size_t budget = nPacked > (colorMode_ == 2 ? 5u : 0u)
+              ? nPacked - (colorMode_ == 2 ? 5u : 0u) : 0;
+          const size_t delta = deltaRow(rgb, seed_, count, packed_, budget);
+          if (delta <= budget && (delta < nPacked || colorMode_ == 3)) {
+            nPacked = delta; mode = 3;
+          } else {
+            nPacked = packBits(rgb, count, packed_);
+          }
+        }
+        if (mode != colorMode_) {
+          if (!text(mode == 3 ? "\033*b3M" : "\033*b2M")) return false;
+          colorMode_ = mode;
+        }
+        memcpy(seed_, rgb, count);
+        seedValid_ = true;
+#endif
+        if (mode == 3) ++mode3Rows_; else ++mode2Rows_;
         char cmd[32];
         int n = snprintf(cmd, sizeof(cmd), "\033*b%uW", unsigned(nPacked));
         if (!write(reinterpret_cast<const uint8_t *>(cmd), size_t(n)) || !write(packed_, nPacked)) return false;
@@ -211,6 +274,13 @@ class PwgRaster {
   Writer writer_;
   uint8_t header_[1796], rowData_[4961 * 3], bits_[621];
   uint8_t packed_[4961 * 3 + (4961 * 3) / 128 + 1]; // worst case RGB PackBits
+  #if MOBILE_PRINT_COLOR_DELTA
+  uint8_t seed_[4961 * 3];
+  uint8_t colorMode_ = 2;
+  bool seedValid_ = false;
+#endif
+  uint64_t inputBytes_ = 0, pclBytes_ = 0;
+  uint32_t mode2Rows_ = 0, mode3Rows_ = 0;
   uint8_t pixel_[3], pixelBytes_ = 1, pixelPos_ = 0;
   bool urf_ = false, allowColor_ = false, colorPage_ = false, previousColor_ = false;
   uint8_t format_ = 0; uint32_t expectedPages_ = 0;
@@ -242,7 +312,9 @@ class PwgRaster {
     if (!outLen_) return true;
     const size_t n = outLen_;
     outLen_ = 0;
-    return writer_(out_, n) || fail("USB write failed");
+    if (!writer_(out_, n)) return fail("USB write failed");
+    pclBytes_ += n;
+    return true;
   }
   bool text(const char *s) { return write(reinterpret_cast<const uint8_t *>(s), strlen(s)); }
   bool openPage() {
@@ -318,6 +390,9 @@ class PwgRaster {
       const uint8_t cid[] = {27, '*', 'v', '6', 'W', 0, 3, 0, 8, 8, 8};
       if (!write(cid, sizeof(cid))) return false;
     }
+    #if MOBILE_PRINT_COLOR_DELTA
+    seedValid_ = false; colorMode_ = 2;
+#endif
     return text("\033*r1A\033*b2M");
   }
 };
