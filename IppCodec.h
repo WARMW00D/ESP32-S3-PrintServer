@@ -21,7 +21,8 @@ struct Request {
   uint16_t operation = 0, status = Ok;
   uint32_t id = 0, jobId = 0;
   std::string format = "image/pwg-raster", name = "Mobile print", user = "anonymous";
-  std::string sides = "one-sided";
+  std::string sides = "one-sided", color = "auto";
+  bool formatSpecified = false;
   bool lastDocument = true;
   std::string whichJobs = "not-completed";
   bool myJobs = false;
@@ -95,8 +96,8 @@ class RequestParser {
     auto unsupported = [&]() { if (!req_.status) req_.status = AttributesUnsupported; };
     if (name == "document-format") {
       if (tag != 0x49) { req_.status = BadRequest; return; }
-      req_.format = value;
-      if (value != "image/pwg-raster") req_.status = FormatUnsupported;
+      req_.format = value; req_.formatSpecified = true;
+      if (value != "image/pwg-raster" && value != "image/urf") req_.status = FormatUnsupported;
     } else if (name == "job-id") {
       if (tag != 0x21 || n != 4) { req_.status = BadRequest; return; }
       req_.jobId = be32(p);
@@ -129,7 +130,10 @@ class RequestParser {
       if (value != "one-sided" && value != "two-sided-long-edge" && value != "two-sided-short-edge") unsupported();
       else req_.sides = value;
     }
-    else if (name == "print-color-mode" && value != "monochrome" && value != "auto") unsupported();
+    else if (name == "print-color-mode") {
+      if (value != "monochrome" && value != "auto" && value != "color") unsupported();
+      else req_.color = value;
+    }
     else if (name == "printer-resolution" &&
              (tag != 0x32 || n != 9 || (be32(p) != 300 && be32(p) != 600) || be32(p+4) != be32(p) || p[8] != 3)) unsupported();
     else if (name == "number-up" && (tag != 0x21 || n != 4 || be32(p) != 1)) unsupported();
