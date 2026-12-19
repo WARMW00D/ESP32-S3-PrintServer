@@ -24,9 +24,9 @@
       "commit": "3b8364267c3ee6e16bad91bc2101aefbd5b5915f"
     }
   },
-  "scope": "Experimental URF RGB/gray, PWG PCL 5, mDNS/PJL fixes, PC PDF-to-URF tool; no BLE; quiet USB GET_PORT_STATUS + manual PJL",
+  "scope": "Experimental URF RGB/gray, PWG PCL 5, mDNS/PJL fixes, PC PDF-to-URF tool; no BLE; quiet USB GET_PORT_STATUS + manual PJL; adaptive PCL Mode 2/3 color raster and IPP byte counters",
   "hardware_tested": false,
-  "version": "1.3.2",
+  "version": "1.3.3",
   "build_verified": false,
-  "verification": "S3 1.3.0 hardware: CP2025 Bonjour + 600 dpi RGB/mono URF, chunked and fixed length passed per WARMW00D. 1.3.1 host tests and 2-page PDF URF color300 / mono600 passed, new firmware not compiled/flashed. Quiet status change source-reviewed; Arduino compilation and device test pending."
+  "verification": "1.3.2 S3 CP2025 PDF and quiet status passed per WARMW00D. 1.3.3 host regression and independent byte-identical PCL raster comparison passed; Arduino build and device validation pending."
 }
