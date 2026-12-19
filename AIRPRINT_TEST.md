@@ -44,3 +44,11 @@ USB IEEE 1284 identity is cached once on attachment; check Serial and AirPrint s
 `snmpget -v1 -c public ESP_IP 1.3.6.1.4.1.2699.1.2.1.2.1.1.3.1`
  
 IPP reads an accepted document into a 4096-byte shared buffer and logs actual socket-read count/time and raster drain time (includes USB). Identical color rows skip PackBits; existing Mode 3 unchanged. C6 `CH375_FAST_BUS=1` remains the proven default; edit the default to 2 for experimental burst writing (unchanged commands/reads and conservative strobes). If errors print, return to 1. Validate USB detection, RAW, color and monochrome IPP, and status before testing mode 2. Windows driver selection and target builds/hardware of this version are not yet verified.
+
+## Dynamic printer name and extended RAW discovery
+
+The IPP DNS-SD instance uses the actual IEEE1284 MDL/MODEL field, with USB product and hostname as fallbacks. The hostname and web portal remain unchanged. The IPP printer-make-and-model attribute continues to use the actual USB printer. Existing Windows queues may retain their cached name; rediscover to check.
+
+SNMP now also supports v2c GETBULK, system identity/uptime and RAW channel identity. The real printer IEEE1284 ID is returned via PPM. The generic agent does not claim an HP JetDirect sysObjectID. Serial logs SNMP listener status, query OIDs, match/miss, and reply length. This is diagnostic work toward native driver auto-selection, not a guarantee of matching Windows drivers.
+
+For testing choose Add printer by TCP/IP address → TCP/IP Device, query printer automatically, with no IPP queue changes. Capture SNMP exchanges if it still selects Generic Network Card. IPP and RAW protocols are unchanged.

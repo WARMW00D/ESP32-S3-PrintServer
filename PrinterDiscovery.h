@@ -1,5 +1,5 @@
 #pragma once
-// Read-only SNMP discovery subset (SNMPv1/v2c GET/GETNEXT, public).
+// Read-only SNMP discovery subset (SNMPv1/v2c GET/GETNEXT/GETBULK, public).
 // No SET, no USB I/O in request handling, bounded datagrams.
 #include <stdint.h>
 #include <stddef.h>
@@ -19,6 +19,22 @@ inline std::string deviceId(const uint8_t* b, size_t n) {
   if ((id.find("MFG:")==std::string::npos && id.find("MANUFACTURER:")==std::string::npos) ||
       (id.find("MDL:")==std::string::npos && id.find("MODEL:")==std::string::npos)) return {};
   return id;
+}
+// Preserve the printer's own model field, not a hard-coded HP profile.
+inline std::string modelFromId(const char* raw) {
+  std::string id=raw?raw:"";
+  for(size_t from=0;from<id.size();) {
+    size_t end=id.find(';',from);
+    if(end==std::string::npos) break;
+    std::string field=id.substr(from,end-from);
+    size_t offset=field.compare(0,4,"MDL:")==0?4:field.compare(0,6,"MODEL:")==0?6:0;
+    if(offset) {
+      size_t first=field.find_first_not_of(" ",offset);
+      if(first!=std::string::npos) return field.substr(first,field.find_last_not_of(" ")-first+1);
+    }
+    from=end+1;
+  }
+  return {};
 }
 using Bytes=std::vector<uint8_t>;
 using Oid=std::vector<uint32_t>;
@@ -73,24 +89,41 @@ inline bool parseOid(View v,Oid& o){
   }
   return !first&&!count;
 }
-struct Info {const char* model;const char* serial;const char* id;bool ready;bool busy;int status;};
+struct Info {const char* model;const char* serial;const char* id;bool ready;bool busy;int status;uint32_t uptimeTicks=0;};
+using Trace=void(*)(uint8_t,const Oid&,bool);
+inline bool nonnegative(View v,uint32_t& val) {
+  if(!v.n||v.n>4||(v.p[0]&128))return false;
+  val=0;while(v.n){val=(val<<8)|*v.p++;--v.n;}return true;
+}
+inline std::string oidText(const Oid& key) {
+  std::string name;for(uint32_t arc:key){if(!name.empty())name+=".";name+=std::to_string(arc);}return name;
+}
 struct Entry {Oid key;Bytes value;};
-inline Bytes respond(const uint8_t* data,size_t n,const Info& info){
+inline Bytes respond(const uint8_t* data,size_t n,const Info& info,Trace trace=nullptr){
   if(n>1472)return {};
   View in{data,n},msg{},version{},community{},pdu{},req{},error{},index{},list{};
   uint8_t op=0;
   if(!in.get(0x30,msg)||in.n||!msg.get(2,version)||version.n!=1||version.p[0]>1||
      !msg.get(4,community)||community.n!=6||memcmp(community.p,"public",6)||
-     !msg.item(op,pdu)||msg.n||(op!=0xA0&&op!=0xA1)||
+     !msg.item(op,pdu)||msg.n||(op!=0xA0&&op!=0xA1&&!(op==0xA5&&version.p[0]==1))||
      !pdu.get(2,req)||!req.n||req.n>4||!pdu.get(2,error)||!pdu.get(2,index)||
      !pdu.get(0x30,list)||pdu.n)return {};
+  uint32_t nonrepeat=0,repetitions=0;
+  if(op==0xA5&&(!nonnegative(error,nonrepeat)||!nonnegative(index,repetitions)))return {};
   std::vector<Entry> entries;
   auto add=[&](Oid key,Bytes value){entries.push_back({key,value});};
   auto ppm=[&](std::initializer_list<uint32_t> tail,Bytes value){Oid key={1,3,6,1,4,1,2699,1,2,1};key.insert(key.end(),tail);add(key,value);};
+  // Standard system group. Do not impersonate a vendor's JetDirect sysObjectID.
   add({1,3,6,1,2,1,1,1,0},str(info.model));
+  add({1,3,6,1,2,1,1,2,0},oid({0,0}));
+  add({1,3,6,1,2,1,1,3,0},integer(info.uptimeTicks,0x43));
+  add({1,3,6,1,2,1,1,4,0},str(""));
   add({1,3,6,1,2,1,1,5,0},str(info.model));
+  add({1,3,6,1,2,1,1,6,0},str("Local USB"));
+  add({1,3,6,1,2,1,1,7,0},integer(72));
   add({1,3,6,1,2,1,25,3,2,1,2,1},oid({1,3,6,1,2,1,25,3,1,5}));
   add({1,3,6,1,2,1,25,3,2,1,3,1},str(info.model));
+  add({1,3,6,1,2,1,25,3,2,1,4,1},oid({0,0}));
   add({1,3,6,1,2,1,25,3,2,1,5,1},integer(info.ready?2:5));
   add({1,3,6,1,2,1,25,3,5,1,1,1},integer(info.ready?(info.busy?4:3):1));
   Bytes printerError={uint8_t(info.status>=0 && (info.status&0x20)?0x40:0),0};
@@ -102,26 +135,44 @@ inline Bytes respond(const uint8_t* data,size_t n,const Info& info){
   ppm({2,1,1,2,1},str(info.model));ppm({2,1,1,3,1},str(info.id));
   ppm({2,1,1,4,1},integer(1));ppm({2,1,1,5,1},integer(1));ppm({2,1,1,6,1},integer(1));
   ppm({2,1,1,7,1},str("public"));ppm({2,1,1,8,1},integer(1));
-  ppm({3,1,1,2,1,1},integer(info.ready?1:2));ppm({3,1,1,3,1,1},str("RAW"));
+  ppm({3,1,1,2,1,1},integer(1));ppm({3,1,1,3,1,1},str("RAW"));
   ppm({3,1,1,4,1,1},str(""));ppm({3,1,1,5,1,1},integer(11));
   ppm({3,1,1,6,1,1},integer(9100));ppm({3,1,1,7,1,1},integer(2));
-  ppm({3,1,1,8,1,1},integer(0));ppm({3,1,1,9,1,1},integer(2));
+  ppm({3,1,1,8,1,1},integer(1));ppm({3,1,1,9,1,1},integer(2));
+  // Printer MIB channel identity for the RAW listener (channel index 1).
+  add({1,3,6,1,2,1,43,14,1,1,2,1,1},integer(11));
+  add({1,3,6,1,2,1,43,14,1,1,3,1,1},str(""));
   std::sort(entries.begin(),entries.end(),[](const Entry&a,const Entry&b){return a.key<b.key;});
-  Bytes result,original;unsigned vars=0,err=0,errIndex=0;
+  Bytes result,original;unsigned err=0,errIndex=0;
+  std::vector<Oid> keys;
   while(list.n){
     View vb{},key{},value{};uint8_t tag;
-    if(++vars>16||!list.get(0x30,vb)||!vb.get(6,key)||!vb.item(tag,value)||vb.n||tag!=5||value.n)return {};
+    if(keys.size()>=16||!list.get(0x30,vb)||!vb.get(6,key)||!vb.item(tag,value)||vb.n||tag!=5||value.n)return {};
     Oid k;if(!parseOid(key,k))return {};
     Bytes old=oid(k);append(old,tlv(5,{}));append(original,tlv(0x30,old));
-    auto it=std::find_if(entries.begin(),entries.end(),[&](const Entry&e){return op==0xA1?k<e.key:k==e.key;});
+    keys.push_back(k);
+  }
+  auto emit=[&](Oid& k,bool next,unsigned which)->bool{
+    auto it=std::find_if(entries.begin(),entries.end(),[&](const Entry&e){return next?k<e.key:k==e.key;});
+    if(trace)trace(op,k,it!=entries.end());
     Bytes out;
     if(it==entries.end()){
-      if(version.p[0]==0&&!err){err=2;errIndex=vars;}
-      out=oid(k);append(out,tlv(op==0xA1?0x82:0x80,{}));
-    }else{out=oid(it->key);append(out,it->value);}
-    append(result,tlv(0x30,out));
+      if(version.p[0]==0&&!err){err=2;errIndex=which;}
+      out=oid(k);append(out,tlv(next?0x82:0x80,{}));
+    }else{k=it->key;out=oid(k);append(out,it->value);}
+    out=tlv(0x30,out);
+    if(result.size()+out.size()>1400)return false;
+    append(result,out);return true;
+  };
+  if(op==0xA5){
+    size_t nr=std::min<size_t>(nonrepeat,keys.size()); bool full=false;
+    for(size_t i=0;i<nr&&!full;++i)full=!emit(keys[i],true,unsigned(i+1));
+    for(uint32_t rep=0;rep<std::min<uint32_t>(repetitions,8)&&!full;++rep)
+      for(size_t i=nr;i<keys.size()&&!full;++i)full=!emit(keys[i],true,unsigned(i+1));
+  } else {
+    for(size_t i=0;i<keys.size();++i) if(!emit(keys[i],op==0xA1,unsigned(i+1))){err=1;errIndex=0;break;}
   }
-  if(err)result=original;
+  if(err==1)result.clear();else if(err)result=original;
   Bytes payload=tlv(2,Bytes(req.p,req.p+req.n));append(payload,integer(err));append(payload,integer(errIndex));append(payload,tlv(0x30,result));
   Bytes response=integer(version.p[0]);append(response,str("public"));append(response,tlv(0xA2,payload));response=tlv(0x30,response);
   if(response.size()>1472)return {}; // bounded UDP reply

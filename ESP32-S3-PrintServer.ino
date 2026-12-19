@@ -918,6 +918,18 @@ void handleOledTest() {
 
 // Auto only claims color for the supported CP2025 family; other printers
 // keep the mono backend. User can override the profile and physical duplex.
+String discoveredPrinterModel() {
+  auto idModel=printerdiscovery::modelFromId(printerDeviceId.c_str());
+  if(!idModel.empty())return String(idModel.c_str());
+  if(printerProduct.length())return printerProduct;
+  return String(MDNS_HOSTNAME);
+}
+
+void snmpDiscoveryTrace(uint8_t op,const printerdiscovery::Oid &key,bool found) {
+  Serial.printf("[SNMP] %s %s -> %s\n",op==0xA0?"GET":op==0xA1?"GETNEXT":"GETBULK",
+                printerdiscovery::oidText(key).c_str(),found?"OK":"not found");
+}
+
 // SNMP discovery only on trusted station LAN, no SET or printer I/O.
 void pollPrinterDiscovery() {
   if(WiFi.status()!=WL_CONNECTED) return;
@@ -927,25 +939,28 @@ void pollPrinterDiscovery() {
   uint8_t packet[1472];
   int got=discoveryUdp.read(packet,n);
   if(got!=n) return;
+  String actualModel=discoveredPrinterModel();
+  Serial.printf("[SNMP] RX %d bytes from %s\n",got,discoveryUdp.remoteIP().toString().c_str());
   auto reply=printerdiscovery::respond(packet,size_t(got),{
-    printerProduct.c_str(), printerSerial.c_str(), printerDeviceId.c_str(),
-    printerReady, mobileIpp.busy(), usbPortStatus
-  });
+    actualModel.c_str(), printerSerial.c_str(), printerDeviceId.c_str(),
+    printerReady, mobileIpp.busy(), usbPortStatus, uint32_t(millis()/10)
+  },snmpDiscoveryTrace);
   if(!reply.empty()) {
     discoveryUdp.beginPacket(discoveryUdp.remoteIP(),discoveryUdp.remotePort());
-    discoveryUdp.write(reply.data(),reply.size());discoveryUdp.endPacket();
-  }
+    discoveryUdp.write(reply.data(),reply.size());
+    int ok=discoveryUdp.endPacket(); Serial.printf("[SNMP] TX %u bytes (%d)\n",unsigned(reply.size()),ok);
+  } else Serial.println("[SNMP] No reply: unsupported or malformed request");
 }
 
 void refreshMobilePrintProfile() {
   if (mobileIpp.busy() || printerIsBusyPrinting) return;
-  String model = printerProduct; model.toLowerCase();
+  String actualModel=discoveredPrinterModel();
+  String model=actualModel; model.toLowerCase();
   const bool cp = model.indexOf("cp2025") >= 0;
   bool color = mobileProfile == "color" || (mobileProfile == "auto" && cp);
   bool duplex = mobileDuplex == "on" || (mobileDuplex == "auto" &&
     (model.indexOf("p2015") >= 0 || model.indexOf("cp2025dn") >= 0 || model.indexOf("cp2025d") >= 0));
-  const char *name = color ? "HP Color LaserJet CP2025 ESP32" : "HP LaserJet ESP32";
-  mobileIpp.configure(airprintEnabled, color, duplex, printerProduct.length() ? printerProduct.c_str() : name, printerDeviceId.c_str());
+  mobileIpp.configure(airprintEnabled, color, duplex, actualModel.c_str(), printerDeviceId.c_str());
 }
 
 void handleAirPrintSettings() {
@@ -1872,7 +1887,8 @@ bool connectWiFi() {
 
   ensurePortalRunning();
   setupSsdp();
-  discoveryUdp.stop(); discoveryUdp.begin(161);
+  discoveryUdp.stop();
+  Serial.printf("[SNMP] UDP 161 listen: %s\n",discoveryUdp.begin(161)?"OK":"FAILED");
 
   recomputeIdleLedState();
   return true;

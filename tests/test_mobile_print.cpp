@@ -107,6 +107,7 @@ int main(int argc,char **argv){
     const char* text="MFG:HP;MDL:CP2025;CMD:PCL;";
     Bytes raw={0,uint8_t(strlen(text)+2)};raw.insert(raw.end(),text,text+strlen(text));
     assert(deviceId(raw.data(),raw.size())==text);
+    assert(modelFromId(text)=="CP2025");assert(modelFromId("MFG:HP;MODEL: HP Color LaserJet CP2025 ;")=="HP Color LaserJet CP2025");
     assert(deviceId(raw.data(),raw.size()-1).empty());
     const Oid key={1,3,6,1,4,1,2699,1,2,1,2,1,1,3,1};
     auto query=[&](uint8_t op,const Oid& k,uint8_t ver){
@@ -122,6 +123,15 @@ int main(int argc,char **argv){
       auto next=key;next.back()=0;q=query(0xA1,next,ver);reply=respond(q.data(),q.size(),info);
       assert(std::search(reply.begin(),reply.end(),text,text+strlen(text))!=reply.end());
       q=query(0xA3,key,ver);assert(respond(q.data(),q.size(),info).empty());
+      q=query(0xA0,{1,3,6,1,2,1,1,2,0},ver);reply=respond(q.data(),q.size(),info);
+      assert(!reply.empty());
+      if(ver==1){
+        Bytes pair=oid(next);append(pair,tlv(5,{}));
+        Bytes pdu=integer(42);append(pdu,integer(0));append(pdu,integer(1));append(pdu,tlv(0x30,tlv(0x30,pair)));
+        Bytes message=integer(1);append(message,str("public"));append(message,tlv(0xA5,pdu));q=tlv(0x30,message);
+        reply=respond(q.data(),q.size(),info);
+        assert(std::search(reply.begin(),reply.end(),text,text+strlen(text))!=reply.end());
+      }
     }
   }
   // Independent PCL method 3 round trip, including extension bytes,
@@ -192,7 +202,7 @@ int main(int argc,char **argv){
   // USB failure midway through a raster must not be reported as completed.
   usbOk=false;query=send(printBody());run(server,query);assert(responseStatus(*query)!=Ok&&!server.busy());usbOk=true;
   if(argc>1){std::ifstream f(argv[1],std::ios::binary);std::vector<uint8_t> external((std::istreambuf_iterator<char>(f)),{});assert(!external.empty());d.reset();decode(external,d);assert(d.finish());std::cout<<"External CUPS PWG fixture passed\n";}
-  server.configure(true,true,false,"HP Color LaserJet CP2025 ESP32");assert(mdnsRemoveCalls==1);
+  server.configure(true,true,false,"HP Color LaserJet CP2025 ESP32");assert(mdnsRemoveCalls==1); assert(mdnsLastInstance=="HP Color LaserJet CP2025 ESP32");
   r=request(GetPrinterAttributes);r.end();query=send(r.bytes);run(server,query);assert(responseStatus(*query)==Ok);
   attrs.assign(query->output.begin(),query->output.end()); assert(attrs.find("image/urf")!=attrs.npos && attrs.find("SRGB24")!=attrs.npos);
   r=request(PrintJob);r.text(0x49,"document-format","image/urf");r.group(2);r.text(0x44,"print-color-mode","color");r.end();v=makeUrf(true);r.bytes.insert(r.bytes.end(),v.begin(),v.end());

@@ -24,9 +24,9 @@
       "commit": "3b8364267c3ee6e16bad91bc2101aefbd5b5915f"
     }
   },
-  "scope": "Experimental URF RGB/gray, PWG PCL 5, mDNS/PJL fixes, PC PDF-to-URF tool; no BLE; quiet USB GET_PORT_STATUS + manual PJL; adaptive PCL Mode 2/3 color raster and IPP byte counters; IEEE 1284 / SNMP and buffered IPP",
+  "scope": "Experimental URF RGB/gray, PWG PCL 5, mDNS/PJL fixes, PC PDF-to-URF tool; no BLE; quiet USB GET_PORT_STATUS + manual PJL; adaptive PCL Mode 2/3 color raster and IPP byte counters; IEEE 1284 / SNMP and buffered IPP; model DNS-SD instance and extended SNMP discovery",
   "hardware_tested": false,
-  "version": "1.3.4",
+  "version": "1.3.5",
   "build_verified": false,
-  "verification": "1.3.3 host tests; 0.2.2 C6 CP2025 Mode 3 confirmed by WARMW00D. 1.3.4 Arduino and device test pending."
+  "verification": "1.3.5 source and host tests; Arduino and target Windows testing pending."
 }

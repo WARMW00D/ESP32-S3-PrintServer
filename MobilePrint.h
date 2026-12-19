@@ -28,7 +28,12 @@ class Server {
     // Replace registration when user changes capabilities or Wi-Fi reconnects.
     String h = hostname; host_ = h;
     if (replaceExisting) mdns_service_remove("_ipp", "_tcp");
-    MDNS.addService("ipp", "tcp", 631);
+    std::string instance(model_.c_str());
+    // DNS-SD instance label is limited to 63 octets; never split UTF-8.
+    if(instance.empty()||instance.size()>63)instance=host_.c_str();
+    esp_err_t addErr=mdns_service_add(instance.c_str(),"_ipp","_tcp",631,nullptr,0);
+    Serial.printf("[mDNS] IPP instance: %s (%d)\n",instance.c_str(),int(addErr));
+    if(addErr!=0){advertised_=false;return;}
     MDNS.addServiceTxt("ipp", "tcp", "txtvers", "1");
     MDNS.addServiceTxt("ipp", "tcp", "qtotal", "1");
     MDNS.addServiceTxt("ipp", "tcp", "rp", "ipp/print");
@@ -90,7 +95,7 @@ class Server {
   Activity activity_;
   bool begun_ = false, documentOpen_ = false;
   uint32_t activeId_ = 0, activeSince_ = 0, nextId_ = 1;
-  String host_ = "esp32-printserver", model_ = "HP P2015 ESP32";
+  String host_ = "esp32-printserver", model_ = "ESP32 Print Server";
   std::string deviceId_;
   uint8_t docRx_[4096];
   size_t rxPos_ = 0, rxLen_ = 0;
@@ -167,7 +172,7 @@ class Server {
     r.text(0x44, "uri-authentication-supported", "none");
     r.text(0x44, "uri-security-supported", "none");
     r.text(0x42, "printer-name", model_.c_str());
-    r.text(0x41, "printer-info", model_.c_str());
+    r.text(0x41, "printer-info", std::string("USB via ") + host_.c_str());
     r.text(0x41, "printer-make-and-model", model_.c_str());
     if (!deviceId_.empty()) {
       // The USB command set applies to RAW, not to this IPP endpoint.
