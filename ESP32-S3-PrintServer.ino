@@ -177,6 +177,8 @@ WiFiServer rawServer(RAW_PORT);
 WiFiServer lprServer(LPR_PORT);
 WebServer configServer(80); // теперь работает ПОСТОЯННО — и AP-настройка, и статус-портал
 Preferences prefs;
+bool airprintEnabled = true;
+String mobileProfile = "auto", mobileDuplex = "auto";
 Adafruit_NeoPixel pixel(RGB_LED_COUNT, RGB_LED_PIN, NEO_GRB + NEO_KHZ800);
 
 #if ENABLE_OLED_DISPLAY
@@ -906,6 +908,59 @@ void handleOledTest() {
 #endif
 }
 
+// Auto only claims color for the supported CP2025 family; other printers
+// keep the mono backend. User can override the profile and physical duplex.
+void refreshMobilePrintProfile() {
+  if (mobileIpp.busy() || printerIsBusyPrinting) return;
+  String model = printerProduct; model.toLowerCase();
+  const bool cp = model.indexOf("cp2025") >= 0;
+  bool color = mobileProfile == "color" || (mobileProfile == "auto" && cp);
+  bool duplex = mobileDuplex == "on" || (mobileDuplex == "auto" &&
+    (model.indexOf("p2015") >= 0 || model.indexOf("cp2025dn") >= 0 || model.indexOf("cp2025d") >= 0));
+  const char *name = color ? "HP Color LaserJet CP2025 ESP32" : "HP LaserJet ESP32";
+  mobileIpp.configure(airprintEnabled, color, duplex, name);
+}
+
+void handleAirPrintSettings() {
+  if (!requirePortalAuth()) return;
+  String page = "<!doctype html><html><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>AirPrint</title>"
+    "<style>body{background:#121820;color:#dfe8ef;font:16px system-ui;max-width:560px;margin:32px auto;padding:16px}a{color:#8ed0ff}label{display:block;margin:20px 0}select,button{padding:10px;font:inherit}</style>"
+    "<a href='/'>← Dashboard / Панель</a><h1>AirPrint / IPP</h1><form action='/airprint' method='POST'><label><input type='checkbox' name='air' value='1' ";
+  if (airprintEnabled) page += "checked";
+  page += "> AirPrint (URF / Bonjour)</label><label>Printer / Принтер<br><select name='profile'>";
+  for (const char* v : {"auto", "mono", "color"}) {
+    page += "<option value='" + String(v) + "'";
+    if (mobileProfile == v) page += " selected";
+    page += ">";
+    page += strcmp(v,"auto")==0 ? "Auto / Авто" : strcmp(v,"mono")==0 ? "PCL mono / Ч-б" : "HP CP2025 RGB";
+    page += "</option>";
+  }
+  page += "</select></label><label>Duplex / Дуплекс<br><select name='duplex'>";
+  for (const char* v : {"auto", "off", "on"}) {
+    page += "<option value='" + String(v) + "'";
+    if (mobileDuplex == v) page += " selected";
+    page += ">";
+    page += strcmp(v,"auto")==0 ? "Auto / Авто" : strcmp(v,"off")==0 ? "Off / Нет" : "On / Есть";
+    page += "</option>";
+  }
+  page += "</select></label><button>Save / Сохранить</button></form></html>";
+  configServer.send(200, "text/html; charset=utf-8", page);
+}
+
+void handleAirPrintSave() {
+  if (!requirePortalAuth()) return;
+  if (mobileIpp.busy() || printerIsBusyPrinting) { configServer.send(409, "text/plain", "Print job active"); return; }
+  String p = configServer.arg("profile"), d = configServer.arg("duplex");
+  if (!(p == "auto" || p == "mono" || p == "color") || !(d == "auto" || d == "off" || d == "on")) {
+    configServer.send(400, "text/plain", "Bad settings"); return;
+  }
+  airprintEnabled = configServer.hasArg("air"); mobileProfile = p; mobileDuplex = d;
+  prefs.begin("mobileprint", false);
+  prefs.putBool("air", airprintEnabled); prefs.putString("profile", p); prefs.putString("duplex", d); prefs.end();
+  refreshMobilePrintProfile();
+  configServer.sendHeader("Location", "/airprint"); configServer.send(303);
+}
+
 void handleApiStatus() {
   if (!requirePortalAuth()) return;
   String printerState;
@@ -1142,6 +1197,8 @@ void ensurePortalRunning() {
   configServer.on("/set-portal-pass", HTTP_POST, handlePortalPasswordSave);
   configServer.on("/api/wifi-scan", HTTP_GET, handleWifiScanApi);
   configServer.on("/api/status", HTTP_GET, handleApiStatus);
+  configServer.on("/airprint", HTTP_GET, handleAirPrintSettings);
+  configServer.on("/airprint", HTTP_POST, handleAirPrintSave);
   configServer.on("/api/oled-test", HTTP_POST, handleOledTest);
   configServer.on(UPNP_DESCRIPTION_PATH, HTTP_GET, handleUpnpDescription);
   configServer.onNotFound(handleConfigNotFound);
@@ -1177,7 +1234,8 @@ void startConfigPortal() {
     configServer.handleClient();
     checkResetButton(); // также обновляет LED каждую итерацию
     checkPrinterStatusPeriodic(); // статус принтера опрашивается и без домашнего WiFi
-    mobileIpp.poll();
+    refreshMobilePrintProfile();
+  mobileIpp.poll();
     servePrintClients();          // печать работает и через собственную точку доступа 192.168.4.1
 #if ENABLE_OLED_DISPLAY
     updateOledIp(WiFi.softAPIP().toString());
@@ -2070,6 +2128,11 @@ void setup() {
     Serial.println("[USB] USB Host запущен, ждём подключения принтера...");
   }
 
+  prefs.begin("mobileprint", true);
+  airprintEnabled = prefs.getBool("air", true);
+  mobileProfile = prefs.getString("profile", "auto");
+  mobileDuplex = prefs.getString("duplex", "auto"); prefs.end();
+  refreshMobilePrintProfile();
   loadWifiCredentials();
   loadUiLanguage(); // читаем сохранённый язык интерфейса (по умолчанию — русский)
   loadPortalPassword(); // читаем сохранённый пароль портала (по умолчанию — пусто, защита выключена)
@@ -2153,6 +2216,7 @@ void loop() {
 
   checkPrinterStatusPeriodic(); // раз в PRINTER_STATUS_INTERVAL_MS опрашивает @PJL INFO STATUS
 
+  refreshMobilePrintProfile();
   mobileIpp.poll();
   servePrintClients();
 
