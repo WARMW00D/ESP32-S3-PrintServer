@@ -1,9 +1,11 @@
 # ESP32-S3-PrintServer
 
+> **Тихая диагностика:** фоновый USB GET_PORT_STATUS вместо PJL. Ручной опрос PJL в разделе AirPrint/IPP. [Проверка](AIRPRINT_TEST.md#quiet-usb-status--тихая-проверка-состояния).
 
-> **Экспериментальный AirPrint 1.3.1**: [проверка с ПК](AIRPRINT_TEST.md). URF (ч/б и RGB), цветной профиль CP2025, без BLE. S3 1.3.0 проверена на CP2025: Bonjour, цвет/ч-б URF 600 dpi и chunked. В 1.3.1 исправлены mDNS/PJL, добавлен PDF-клиент; новая сборка и Apple-клиент пока не проверены.
 
-**Версия 1.3.1 (тестовая)**
+> **Экспериментальный AirPrint 1.3.2**: [проверка с ПК](AIRPRINT_TEST.md). URF (ч/б и RGB), цветной профиль CP2025, без BLE. S3 1.3.0 проверена на CP2025: Bonjour, цвет/ч-б URF 600 dpi и chunked. В 1.3.2 исправлены mDNS/PJL, добавлен PDF-клиент; новая сборка и Apple-клиент пока не проверены.
+
+**Версия 1.3.2 (тестовая)**
 
 [English version](README.md)
 
