@@ -46,6 +46,7 @@ class PwgRaster {
   explicit PwgRaster(Writer writer) : writer_(writer) { reset(); }
   void reset() {
     state_ = Sync; pos_ = rowPos_ = row_ = pages_ = repeat_ = run_ = 0;
+    urf_ = false; expectedPages_ = 0; pixelPos_ = 0; colorPage_ = false;
     started_ = pageOpen_ = false; error_ = nullptr;
     outLen_ = 0; blankRows_ = 0;
   }
@@ -59,17 +60,31 @@ class PwgRaster {
               sides && strcmp(sides, "two-sided-short-edge") == 0 ? 2 : 0;
   }
 
+  void setColor(bool enable) { allowColor_ = enable; }
+  void setFormat(bool urf) { format_ = urf ? 1 : 0; }
+
   // Caller must drain pending rows before feeding more input. Never retain a page.
   bool feed(uint8_t byte) {
     if (error_) return false;
     switch (state_) {
       case Sync:
-        if (byte != uint8_t("RaS2"[pos_++])) return fail("Not PWG Raster (RaS2)");
-        if (pos_ == 4) { pos_ = 0; state_ = Header; }
+        if (!pos_) urf_ = byte == 'U';
+        if ((format_ == 1) != urf_) return fail("Raster format does not match IPP document-format");
+        if (pos_ < (urf_ ? 8u : 4u) && byte != uint8_t((urf_ ? "UNIRAST" : "RaS2")[pos_]))
+          return fail("Invalid raster signature");
+        if (++pos_ == (urf_ ? 8u : 4u)) { pos_ = 0; state_ = urf_ ? FileCount : Header; }
+        break;
+      case FileCount:
+        header_[pos_++] = byte;
+        if (pos_ == 4) {
+          expectedPages_ = be32(header_);
+          if (expectedPages_ > 1000 && expectedPages_ != UINT32_MAX) return fail("Too many declared pages");
+          pos_ = 0; state_ = Header;
+        }
         break;
       case Header:
         header_[pos_++] = byte;
-        if (pos_ == sizeof(header_)) {
+        if (pos_ == (urf_ ? 32u : sizeof(header_))) {
           pos_ = 0; blankRows_ = 0;
           if (!openPage()) return false;
           row_ = 0; state_ = Repeat;
@@ -83,15 +98,26 @@ class PwgRaster {
       case Control:
         // PWG: 0..127 repeat count+1, 129..255 literal count 257-control.
         // 128 is not a valid PWG run (unlike extensions in some CUPS readers).
-        if (byte == 128) return fail("Invalid PWG run");
+        if (byte == 128) {
+          if (!urf_) return fail("Invalid PWG run");
+          memset(rowData_ + rowPos_, 255, bytesPerLine_ - rowPos_);
+          rowPos_ = bytesPerLine_; state_ = Emit; break;
+        }
         literal_ = byte > 128;
         run_ = literal_ ? 257 - byte : byte + 1;
-        if (run_ > bytesPerLine_ - rowPos_) return fail("Run exceeds row");
-        state_ = Value;
+        if (size_t(run_) * pixelBytes_ > bytesPerLine_ - rowPos_) return fail("Run exceeds row");
+        pixelPos_ = 0; state_ = Value;
         break;
       case Value:
-        if (literal_) { rowData_[rowPos_++] = byte; --run_; }
-        else { memset(rowData_ + rowPos_, byte, run_); rowPos_ += run_; run_ = 0; }
+        if (literal_) {
+          rowData_[rowPos_++] = byte;
+          if (++pixelPos_ == pixelBytes_) { pixelPos_ = 0; --run_; }
+        } else {
+          pixel_[pixelPos_++] = byte;
+          if (pixelPos_ == pixelBytes_) {
+            for (; run_; --run_) { memcpy(rowData_ + rowPos_, pixel_, pixelBytes_); rowPos_ += pixelBytes_; }
+          }
+        }
         if (!run_) state_ = rowPos_ == bytesPerLine_ ? Emit : Control;
         break;
       case Emit: return fail("Decoder must drain before input");
@@ -106,6 +132,15 @@ class PwgRaster {
     if (state_ != Emit) return true;
     if (row_ >= margin_ && row_ < height_ - margin_) {
       const uint32_t outWidth = width_ - 2 * margin_;
+      if (colorPage_) {
+        // RGB raster rows must be sent in full; zero padding would be black.
+        const uint8_t *rgb = rowData_ + 3 * margin_;
+        size_t count = outWidth * 3;
+        const size_t nPacked = packBits(rgb, count, packed_);
+        char cmd[32];
+        int n = snprintf(cmd, sizeof(cmd), "\033*b%uW", unsigned(nPacked));
+        if (!write(reinterpret_cast<const uint8_t *>(cmd), size_t(n)) || !write(packed_, nPacked)) return false;
+      } else {
       const size_t count = (outWidth + 7) / 8;
       memset(bits_, 0, count);
       static const uint8_t bayer[4][4] = {
@@ -141,6 +176,7 @@ class PwgRaster {
         if (!write(reinterpret_cast<const uint8_t *>(command), size_t(n)) ||
             !write(packed_, packed)) return false;
       }
+      }
     }
     ++row_;
     if (--repeat_) return true;
@@ -154,7 +190,7 @@ class PwgRaster {
 
   bool finish() {
     if (error_) return false;
-    if (!pages_ || state_ != Header || pos_) return fail("Truncated PWG document");
+    if (!pages_ || state_ != Header || pos_ || (urf_ && expectedPages_ && expectedPages_ != UINT32_MAX && pages_ != expectedPages_)) return fail("Truncated or incomplete raster document");
     // Close the PCL language and the PJL job explicitly.  Some LaserJet
     // firmware keeps the USB status LED blinking until it sees EOJ/UEL.
     return text("\033E\033%-12345X@PJL EOJ NAME=\"IPP\"\r\n\033%-12345X") && flushOut();
@@ -171,10 +207,13 @@ class PwgRaster {
   }
 
  private:
-  enum State { Sync, Header, Repeat, Control, Value, Emit } state_;
+  enum State { Sync, FileCount, Header, Repeat, Control, Value, Emit } state_;
   Writer writer_;
-  uint8_t header_[1796], rowData_[4961], bits_[621];
-  uint8_t packed_[621 + 621 / 128 + 1]; // PackBits worst case for bits_
+  uint8_t header_[1796], rowData_[4961 * 3], bits_[621];
+  uint8_t packed_[4961 * 3 + (4961 * 3) / 128 + 1]; // worst case RGB PackBits
+  uint8_t pixel_[3], pixelBytes_ = 1, pixelPos_ = 0;
+  bool urf_ = false, allowColor_ = false, colorPage_ = false, previousColor_ = false;
+  uint8_t format_ = 0; uint32_t expectedPages_ = 0;
   uint8_t out_[1024];                   // USB output buffer (16 packets of 64)
   size_t outLen_ = 0;
   uint32_t blankRows_ = 0;
@@ -207,26 +246,43 @@ class PwgRaster {
   }
   bool text(const char *s) { return write(reinterpret_cast<const uint8_t *>(s), strlen(s)); }
   bool openPage() {
+    if (urf_) {
+      width_ = be32(header_ + 12); height_ = be32(header_ + 16);
+      depth_ = header_[0] == 24 ? 8 : header_[0];
+      colorPage_ = header_[0] == 24 && header_[1] == 1;
+      if (!colorPage_ && !(header_[0] == 8 && header_[1] == 0)) return fail("Unsupported URF color space");
+      colorSpace_ = colorPage_ ? 19 : 18; pixelBytes_ = colorPage_ ? 3 : 1;
+      dpi_ = be32(header_ + 20); bytesPerLine_ = width_ * pixelBytes_;
+      if (expectedPages_ && expectedPages_ != UINT32_MAX && pages_ >= expectedPages_) return fail("Unexpected extra page");
+    } else {
     width_ = be32(header_ + 372); height_ = be32(header_ + 376);
     depth_ = be32(header_ + 384); colorSpace_ = be32(header_ + 400);
     bytesPerLine_ = be32(header_ + 392);
-    dpi_ = be32(header_ + 276); margin_ = dpi_ / 4;
+    dpi_ = be32(header_ + 276);
+    colorPage_ = depth_ == 8 && colorSpace_ == 19;
+    pixelBytes_ = colorPage_ ? 3 : 1;
+    }
+    margin_ = dpi_ / 4;
     const bool geometry = dpi_ == 300
       ? width_ >= 2480 && width_ <= 2481 && height_ >= 3507 && height_ <= 3508
       : dpi_ == 600 && width_ >= 4960 && width_ <= 4961 && height_ >= 7015 && height_ <= 7016;
-    if (!geometry || be32(header_ + 280) != dpi_)
+    if (!geometry || (!urf_ && be32(header_ + 280) != dpi_) || bytesPerLine_ > sizeof(rowData_))
       return fail("Only full-page A4 at 300 or 600 dpi is supported");
     // CUPS/PWG sets Duplex at +272 and Tumble at +368 for two-sided jobs.
     // They are boolean fields; accept either value and let the IPP sides
     // attribute select the PCL binding direction.
-    if (be32(header_ + 272) > 1 || be32(header_ + 368) > 1 || be32(header_ + 340) > 1 ||
+    if (!urf_ && (be32(header_ + 272) > 1 || be32(header_ + 368) > 1 || be32(header_ + 340) > 1 ||
         be32(header_ + 344) || be32(header_ + 456) > 1 || be32(header_ + 460) > 1 ||
-        be32(header_ + 396) || be32(header_ + 420) != 1 ||
-        be32(header_ + 388) != depth_ ||
+        be32(header_ + 396) || be32(header_ + 420) != (colorPage_ ? 3u : 1u) ||
+        be32(header_ + 388) != depth_ * pixelBytes_ ||
         !((depth_ == 1 && (colorSpace_ == 3 || colorSpace_ == 18)) ||
-          (depth_ == 8 && colorSpace_ == 18)) ||
-        bytesPerLine_ != (width_ * depth_ + 7) / 8)
+          (depth_ == 8 && (colorSpace_ == 18 || colorPage_))) ||
+        bytesPerLine_ != (width_ * depth_ * pixelBytes_ + 7) / 8))
       return fail("Unsupported PWG page settings");
+    if (colorPage_ && !allowColor_) return fail("Color raster not enabled for this printer");
+    // Prevent interpreting RGB bytes as mono if a client changes pixel format mid-job.
+    if (pages_ && previousColor_ != colorPage_) return fail("Mixed RGB/mono pages unsupported");
+    previousColor_ = colorPage_;
     if (pages_ >= 1000) return fail("Too many pages");
     if (!started_) {
       // HP P2015 supports PCL 5. No PDF/PostScript interpreter on the ESP32.
@@ -253,11 +309,16 @@ class PwgRaster {
     int n = snprintf(command, sizeof(command),
       "%s%s"
       "\033&a0L\033&u%uD\033*p0X\033*p%uY\033*t%uR\033*r%uS\033*r%uT"
-      "\033*r1A\033*b2M", jobPageSetup, duplexCommand,
+      , jobPageSetup, duplexCommand,
       unsigned(dpi_), unsigned(margin_), unsigned(dpi_),
       unsigned(width_ - 2 * margin_), unsigned(height_ - 2 * margin_));
     pageOpen_ = true;
-    return write(reinterpret_cast<const uint8_t *>(command), size_t(n));
+    if (!write(reinterpret_cast<const uint8_t *>(command), size_t(n))) return false;
+    if (colorPage_) {
+      const uint8_t cid[] = {27, '*', 'v', '6', 'W', 0, 3, 0, 8, 8, 8};
+      if (!write(cid, sizeof(cid))) return false;
+    }
+    return text("\033*r1A\033*b2M");
   }
 };
 } // namespace mobileprint
