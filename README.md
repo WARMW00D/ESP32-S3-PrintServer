@@ -26,6 +26,8 @@ work with any printer exposing a standard bidirectional USB Printer Class
 
 ![Portal](Portal.png)
 
+*Portal preview reconstructed from the firmware UI with example device data.*
+
 ## Apple AirPrint (iPhone, iPad and Mac)
 
 The ESP32 exposes a driverless IPP print endpoint with Bonjour (mDNS) discovery and the AirPrint URF raster format. It advertises `_ipp._tcp` with the `_universal` subtype when AirPrint is enabled. The USB printer does not need its own Wi-Fi or AirPrint implementation.
