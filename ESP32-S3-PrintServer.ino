@@ -480,6 +480,8 @@ void recomputeIdleLedState() {
       setLedState(LED_STATE_WAITING_PRINTER);
     } else if (printerHasIssue) {
       setLedState(LED_STATE_PRINTER_ERROR);
+    } else if (printerIsBusyPrinting) {
+      setLedState(LED_STATE_PRINTING);
     } else {
       setLedState(LED_STATE_IDLE_READY);
     }
@@ -1607,7 +1609,7 @@ bool printerCanAcceptJob() {
 // use\" ONLINE=TRUE" (норма), "CODE=41900 DISPLAY=\"Load paper\"",
 // "CODE=40021 DISPLAY=\"Door open\"", "CODE=10023 DISPLAY=\"Printingdocument\"".
 // Решение "можно ли принять новое задание" опирается ИСКЛЮЧИТЕЛЬНО на
-// числовой CODE: 0 и 10001 — в порядке, любое другое значение — нет
+// числовой CODE: 0/10001 — готов, 10003/10023 — рабочие состояния
 // (см. pjlStatusIsReady; 10001 = "готов" на части HP, напр. CP2025).
 const uint32_t PRINTER_STATUS_INTERVAL_MS = 2000; // опрашивать примерно раз в 2 секунды
 uint32_t lastPrinterStatusCheckMs = 0;
@@ -1672,12 +1674,10 @@ bool queryPrinterStatus(String &statusOut) {
   return true;
 }
 
-// CODE=0 — всё в порядке. CODE=10001 — на части принтеров HP (проверено
-// на HP CP2025) тоже означает "готов к приёму задания", поэтому считаем
-// его нормой — так же, как в прошивке ESP32-C6 + CH375. Любое другое
-// значение (включая -1 "статус не определён") — проблема.
+// CP2025: 0/10001 — готов, 10003 — инициализация, 10023 — печать.
+// Два последних кода не ошибки, но приём новых заданий ждёт готовности.
 bool pjlStatusIsReady(long code) {
-  return code == 0 || code == 10001;
+  return code == 0 || code == 10001 || code == 10003 || code == 10023;
 }
 
 // Достаёт числовое значение CODE=... из ответа @PJL INFO STATUS.
@@ -1698,7 +1698,7 @@ long extractPjlStatusCode(const String &status) {
 // именно "PRINTING" как подстроку, без пробела после неё. Используется
 // только для более информативного лога/различения "занят" vs "ошибка" —
 // на решение "можно ли принять задание" не влияет (там важен сам факт
-// CODE != 0, независимо от причины).
+// коды печати и инициализации также учитываются).
 bool statusTextIndicatesBusy(const String &status) {
   String s = status;
   s.toUpperCase();
@@ -1751,8 +1751,8 @@ void checkPrinterStatusPeriodic() {
     // ID). Молча пропускаем: статус не меняем и проблему не рисуем.
     return;
   }
-  bool issue = !pjlStatusIsReady(code); // 0 и 10001 — единственные значения, означающие "всё в порядке"
-  bool busy = statusTextIndicatesBusy(status);
+  bool issue = !pjlStatusIsReady(code); // 10003/10023 — рабочие состояния, не ошибки
+  bool busy = code == 10003 || code == 10023 || statusTextIndicatesBusy(status);
 
   if (code != lastLoggedPjlCode) {
     Serial.printf("[PJL] CODE=%ld -> %s%s | Сырой ответ (%u байт): %s\n",
@@ -1761,9 +1761,10 @@ void checkPrinterStatusPeriodic() {
     lastLoggedPjlCode = code;
   }
 
+  bool busyChanged = printerIsBusyPrinting != busy;
   printerIsBusyPrinting = busy;
 
-  if (issue != printerHasIssue) {
+  if (issue != printerHasIssue || busyChanged) {
     printerHasIssue = issue;
     recomputeIdleLedState();
   }
