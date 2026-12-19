@@ -27,6 +27,7 @@ class String {
   String substring(int a, int b) const { return s_.substr(a,b-a); }
   String substring(int a) const { return s_.substr(a); }
   void trim() { auto a=s_.find_first_not_of(" \t\r\n"); if(a==s_.npos){s_.clear();return;} auto b=s_.find_last_not_of(" \t\r\n"); s_=s_.substr(a,b-a+1); }
+  void replace(const char* a,const char* b) { size_t pos=0; while ((pos=s_.find(a,pos)) != std::string::npos) { s_.replace(pos,strlen(a),b); pos+=strlen(b); } }
   void toLowerCase() { for(char &c:s_) c=char(std::tolower(static_cast<unsigned char>(c))); }
   bool operator==(const char *s) const { return s_==s; }
   bool operator!=(const char *s) const { return s_!=s; }
@@ -62,7 +63,7 @@ class WiFiServer {
 };
 struct IPAddress { String toString() const { return "192.168.4.1"; } };
 constexpr int WL_CONNECTED=3;
-struct WiFiClass { int status() const{return WL_CONNECTED;} IPAddress localIP()const{return {};} IPAddress softAPIP()const{return {};} };
+struct WiFiClass { String macAddress() const { return "12:34:56:78:9A:BC"; } int status() const{return WL_CONNECTED;} IPAddress localIP()const{return {};} IPAddress softAPIP()const{return {};} };
 inline WiFiClass WiFi;
 struct SerialClass { void printf(const char *,...) {} };
 inline SerialClass Serial;
